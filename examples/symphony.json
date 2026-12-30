@@ -1,0 +1,140 @@
+{
+  "title": "CHAMBER SYMPHONY IN D MINOR (5-TRACK)",
+  "bpm": 92.0,
+  "sample_rate": 44100,
+  "duration_s": null,
+  "tuning_a4": 440.0,
+  "reverb": 0.36,
+  "tracks": [
+    {
+      "name": "cello_bass",
+      "synth": {
+        "engine": "subtractive",
+        "adsr": {
+          "attack": 0.14,
+          "decay": 0.25,
+          "sustain": 0.82,
+          "release": 0.55
+        },
+        "fm_ratio": 2.0,
+        "fm_index": 2.4,
+        "fm_decay": 3.5,
+        "waveform": "saw",
+        "cutoff_hz": 620.0,
+        "resonance": 1.0,
+        "detune_cents": 6.0,
+        "damping": 0.9955
+      },
+      "pattern": "D2:4@0.85 Bb1:4@0.8 G1:4@0.82 A1:4@0.88",
+      "math_code": null,
+      "start_beat": 0.0,
+      "repeat": 1,
+      "gain": 0.55,
+      "pan": -0.25
+    },
+    {
+      "name": "symphonic_strings",
+      "synth": {
+        "engine": "subtractive",
+        "adsr": {
+          "attack": 0.28,
+          "decay": 0.35,
+          "sustain": 0.78,
+          "release": 0.85
+        },
+        "fm_ratio": 2.0,
+        "fm_index": 2.4,
+        "fm_decay": 3.5,
+        "waveform": "saw",
+        "cutoff_hz": 2100.0,
+        "resonance": 0.85,
+        "detune_cents": 13.0,
+        "damping": 0.9955
+      },
+      "pattern": "[D3,F3,A3,D4]:4@0.65 [Bb2,D3,F3,Bb3]:4@0.62 [G2,Bb2,D3,G3]:4@0.65 [A2,C#3,E3,A3]:4@0.7",
+      "math_code": null,
+      "start_beat": 0.0,
+      "repeat": 1,
+      "gain": 0.42,
+      "pan": 0.18
+    },
+    {
+      "name": "fm_melody",
+      "synth": {
+        "engine": "fm",
+        "adsr": {
+          "attack": 0.008,
+          "decay": 0.28,
+          "sustain": 0.38,
+          "release": 0.65
+        },
+        "fm_ratio": 2.0,
+        "fm_index": 2.2,
+        "fm_decay": 3.4,
+        "waveform": "saw",
+        "cutoff_hz": 2400.0,
+        "resonance": 0.9,
+        "detune_cents": 0.0,
+        "damping": 0.9955
+      },
+      "pattern": "A4:1 F4:0.5 E4:0.5 D4:1 F4:1 G4:1 Bb4:1 A4:0.5 G4:0.5 F4:1 G4:1 Bb4:1 D5:1 C5:0.5 Bb4:0.5 A4:1 G4:0.5 F4:0.5 E4:1 A4:1 D5:2@0.95",
+      "math_code": null,
+      "start_beat": 2.0,
+      "repeat": 1,
+      "gain": 0.46,
+      "pan": 0.32
+    },
+    {
+      "name": "karplus_harp",
+      "synth": {
+        "engine": "karplus",
+        "adsr": {
+          "attack": 0.004,
+          "decay": 0.2,
+          "sustain": 0.5,
+          "release": 0.75
+        },
+        "fm_ratio": 2.0,
+        "fm_index": 2.4,
+        "fm_decay": 3.5,
+        "waveform": "saw",
+        "cutoff_hz": 3600.0,
+        "resonance": 0.9,
+        "detune_cents": 0.0,
+        "damping": 0.9968
+      },
+      "pattern": "D4:0.5 F4:0.5 A4:0.5 D5:0.5 A4:0.5 F4:0.5 D4:0.5 A3:0.5 Bb3:0.5 D4:0.5 F4:0.5 Bb4:0.5 F4:0.5 D4:0.5 Bb3:0.5 F3:0.5 G3:0.5 Bb3:0.5 D4:0.5 G4:0.5 D4:0.5 Bb3:0.5 G3:0.5 D3:0.5 A3:0.5 C#4:0.5 E4:0.5 A4:0.5 E4:0.5 C#4:0.5 A3:0.5 E3:0.5",
+      "math_code": null,
+      "start_beat": 0.0,
+      "repeat": 1,
+      "gain": 0.34,
+      "pan": -0.42
+    },
+    {
+      "name": "timpani",
+      "synth": {
+        "engine": "percussion",
+        "adsr": {
+          "attack": 0.015,
+          "decay": 0.18,
+          "sustain": 0.65,
+          "release": 0.28
+        },
+        "fm_ratio": 2.0,
+        "fm_index": 2.4,
+        "fm_decay": 3.5,
+        "waveform": "saw",
+        "cutoff_hz": 2400.0,
+        "resonance": 0.9,
+        "detune_cents": 0.0,
+        "damping": 0.9955
+      },
+      "pattern": "timpani:3@0.85 timpani:1@0.55 timpani:3@0.8 timpani:1@0.5 timpani:2@0.82 timpani:2@0.65 timpani:2@0.88 timpani:2@0.95",
+      "math_code": null,
+      "start_beat": 0.0,
+      "repeat": 1,
+      "gain": 0.56,
+      "pan": -0.1
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "title": "ACOUSTIC BEATS (440+444HZ) & FOURIER HARMONIC SERIES",
+  "bpm": 100.0,
+  "sample_rate": 44100,
+  "duration_s": 8.0,
+  "tuning_a4": 440.0,
+  "reverb": 0.08,
+  "tracks": [
+    {
+      "name": "wave_physics",
+      "synth": {
+        "engine": "math",
+        "adsr": {
+          "attack": 0.015,
+          "decay": 0.18,
+          "sustain": 0.65,
+          "release": 0.28
+        },
+        "fm_ratio": 2.0,
+        "fm_index": 2.4,
+        "fm_decay": 3.5,
+        "waveform": "saw",
+        "cutoff_hz": 2400.0,
+        "resonance": 0.9,
+        "detune_cents": 0.0,
+        "damping": 0.9955
+      },
+      "pattern": null,
+      "math_code": "g_beat = smoothstep(0.0, 0.15, t) * (1.0 - smoothstep(3.75, 4.0, t)); b_sig = 0.45 * (sin(tau * 440.0 * t) + sin(tau * 444.0 * t)); u = max(0.0, t - 4.0); g_f = smoothstep(3.95, 4.1, t) * (1.0 - smoothstep(7.75, 8.0, t)); h1 = sin(tau * 220.0 * t); h2 = 0.65 * sin(tau * 440.0 * t) * smoothstep(0.45, 0.6, u); h3 = 0.50 * sin(tau * 660.0 * t) * smoothstep(1.0, 1.15, u); h4 = 0.40 * sin(tau * 880.0 * t) * smoothstep(1.55, 1.7, u); h5 = 0.32 * sin(tau * 1100.0 * t) * smoothstep(2.1, 2.25, u); h6 = 0.25 * sin(tau * 1320.0 * t) * smoothstep(2.65, 2.8, u); h7 = 0.20 * sin(tau * 1540.0 * t) * smoothstep(3.15, 3.3, u); f_sig = 0.42 * (h1 + h2 + h3 + h4 + h5 + h6 + h7); l = g_beat * b_sig + g_f * f_sig; r = g_beat * (0.45 * (sin(tau * 440.0 * t) + sin(tau * 444.0 * t + 0.15))) + g_f * f_sig",
+      "start_beat": 0.0,
+      "repeat": 1,
+      "gain": 0.95,
+      "pan": 0.0
+    }
+  ]
+}

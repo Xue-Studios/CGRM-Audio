@@ -1,0 +1,7 @@
+/target
+/renders
+*.wav
+*.png
+*.DS_Store
+Thumbs.db
+

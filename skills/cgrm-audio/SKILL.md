@@ -1,0 +1,45 @@
+---
+name: cgrm-audio
+description: Compose deterministic float64 symphonic music, procedural soundscapes, and exact acoustic physics demonstrations (Doppler pass-by, beats, harmonics) using the CGRM-Audio JSON IR.
+---
+
+# CGRM-Audio Composition & Acoustics Skill
+
+Use `cgrm-audio` to synthesize deterministic stereo `.wav` audio, `1600x900` time-domain waveform + STFT spectrogram `.png` diagrams, and acoustic FFT diagnostics from compact JSON.
+
+## JSON Schema
+
+```json
+{
+  "title": "Short English Title",
+  "bpm": 96,
+  "sample_rate": 44100,
+  "duration_s": null,
+  "reverb": 0.32,
+  "tracks": [
+    {
+      "name": "strings",
+      "synth": {
+        "engine": "subtractive",
+        "waveform": "saw",
+        "cutoff_hz": 1900,
+        "resonance": 0.9,
+        "detune_cents": 12,
+        "adsr": { "attack": 0.22, "decay": 0.3, "sustain": 0.8, "release": 0.7 }
+      },
+      "pattern": "[D3,F3,A3]:4@0.65 [Bb2,D3,F3]:4@0.6 [C3,E3,G3]:4@0.65 [A2,C#3,E3]:4@0.68",
+      "start_beat": 0.0,
+      "repeat": 1,
+      "gain": 0.45,
+      "pan": 0.15
+    }
+  ]
+}
+```
+
+## Five Engines
+- `subtractive`: `saw` / `square` / `tri` / `sine` + SVF filter + `detune_cents` unison -> orchestral strings, cello, brass, warm pads.
+- `fm`: `fm_ratio`, `fm_index`, `fm_decay` -> electric piano, celesta, bells, bass.
+- `karplus`: `cutoff_hz`, `damping` (`0.97..0.999`) -> acoustic harp, guitar, pizzicato.
+- `percussion`: `kick`, `snare`, `hihat`, `clap`, `timpani`.
+- `math`: safe `float64` formula in `"math_code"` computing stereo `l` and `r` from `t`, `dur`, `sr`, `pi`, `tau`, `sin`, `cos`, `exp`, `sqrt`, `hypot`, `clamp`, `mix`, `smoothstep`, `noise(x,y)`, `fbm(x,y)`. Always set `"duration_s"` when using only `math` tracks.
