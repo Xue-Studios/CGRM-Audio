@@ -2,6 +2,6 @@
 /renders
 *.wav
 *.png
+!docs/assets/*.png
 *.DS_Store
 Thumbs.db
-

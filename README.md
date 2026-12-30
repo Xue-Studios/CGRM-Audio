@@ -2,22 +2,48 @@
 
 > **Deterministic `float64` mathematical audio synthesis, symphonic multi-track score engine, acoustic physics DSL, and STFT spectrogram visualizer for LLMs.**
 
-`CGRM-Audio` is a standalone, zero-eval, pure-Rust audio coprocessor designed to plug into LLM pipelines (including `CGRM-Lab`, MCP servers, or standalone CLIs). Instead of running a multi-gigabyte diffusion audio model, an LLM emits a compact JSON score or acoustic formula (`~250–450` tokens), and `CGRM-Audio` compiles it deterministically in IEEE-754 `float64` into:
+`CGRM-Audio` is a standalone, zero-eval, pure-Rust audio coprocessor built by **Xue Studios LLC** to plug cleanly into any local or cloud LLM pipeline (including `CGRM-Lab`, MCP servers, or standalone CLIs). Instead of running a multi-gigabyte diffusion audio model, an LLM emits a compact JSON score or acoustic formula (`~250–450` tokens), and `CGRM-Audio` compiles it deterministically in IEEE-754 `float64` into:
 
-1. **Bit-exact stereo 16-bit PCM `.wav`** (SHA-256 verified across runs and platforms).
+1. **Bit-exact stereo 16-bit PCM `.wav`** (`SHA-256` verified across runs and platforms).
 2. **Dual-panel `1600×900` scientific `.png`** (Stereo Time-Domain Oscilloscope + Radix-2 FFT STFT Spectrogram).
 3. **Acoustic Diagnostics JSON** (`duration_s`, `peak_db`, `rms_db`, `dominant_freq_hz`, `silence_pct`, `clipped_samples`, `stereo_corr`, `sha256`, `render_ms`) acting as deterministic "ears" for text-only LLMs.
 
+---
+
+## Visual Showcase (100% Pure-Rust Output)
+
+### Sound Travel & Acoustic Doppler Pass-By (`f₀ = 440 Hz`, `v = 65 m/s`, `c = 343 m/s`)
+Exact retarded-time phase integral showing Left (cyan) → Right (amber) stereo propagation and 4 harmonic S-curves sweeping from `~523 Hz` through `440 Hz` down to `~357 Hz` (`24.0 ms` CPU render):
+
+![Sound Travel and Doppler Pass-By Spectrogram](docs/assets/doppler.png)
+
+### Acoustic Beats (`440 + 444 Hz`) & 7-Step Fourier Harmonic Series
+16 exact `4 Hz` interference beats (`0–4 s`) transitioning into a progressive 7-harmonic Fourier staircase (`220–1540 Hz`, `42.5 ms` CPU render):
+
+![Acoustic Beats and Fourier Series Spectrogram](docs/assets/beats_harmonics.png)
+
+### Multi-Track Chamber Symphony in D Minor (5 Layered Instruments + Schroeder Reverb)
+Cello bass, 3-voice unison symphonic strings, FM celesta melody, Karplus-Strong plucked harp, and timpani (`14.79 s` stereo rendered in `84.3 ms`):
+
+![Chamber Symphony in D Minor Spectrogram](docs/assets/symphony.png)
+
+### Procedural `fbm` Rain & Karplus-Strong Plucked Harp
+Continuous stereo fractal noise rain ambience layered with physical Karplus-Strong plucked strings (`11.50 s` rendered in `85.2 ms`):
+
+![Procedural Rain and Karplus-Strong Harp Spectrogram](docs/assets/rain_harp.png)
+
+---
+
 ## Architecture (2-Layer Hybrid)
 
-1. **Symbolic Score & Patch JSON IR (`score.rs`)**
+1. **Symbolic Score & Patch JSON IR (`src/score.rs`)**
    - Compact Strudel/MML-inspired notation: `"D3:2 [D3,F3,A3]:4@0.65 ~:1 timpani:1"`, explicit Hz pitches (`"440Hz:2"`), multi-track time offsets (`start_beat`), stereo panning, and repeat counts.
-2. **5 Pure-Math Deterministic Rust DSP Engines (`synth.rs`, `math_dsl.rs`)**
+2. **5 Pure-Math Deterministic Rust DSP Engines (`src/synth.rs`, `src/math_dsl.rs`)**
    - `subtractive`: Band-limited polyBLEP (`saw`/`square`/`tri`/`sine`) + 2-pole Chamberlin SVF resonant lowpass + 3-voice stereo unison detune (symphonic strings, cello, brass, pads).
    - `fm`: 2-operator FM synthesis with exponential index decay (electric piano, celesta, bells, warm bass).
    - `karplus`: Physical Karplus-Strong fractional-delay plucked string synthesis (concert harp, guitar, pizzicato).
    - `percussion`: Physical percussion models (`kick`, `snare`, `hihat`, `clap`, `timpani`).
-   - `math`: Zero-eval bounded `float64` formula compiler `t -> (l, r)` with deterministic `noise(x,y)` and `fbm(x,y)` for exact acoustic physics (Doppler propagation, beating, Fourier harmonic series, procedural rain/ocean).
+   - `math`: Zero-eval bounded `float64` formula compiler `t -> (l, r)` with deterministic `noise(x,y)` and `fbm(x,y)` for exact acoustic physics.
 
 ## Quick Start
 
@@ -48,6 +74,10 @@ cargo build --release
 - **Bit-exact reproducibility:** Identical `SHA-256` across repeated renders (`clipped_samples = 0`).
 - **Small local LLM compatibility:** Zero-shot tested with 3B–7B local models emitting `~300–650` tokens of JSON IR.
 
-## License
+## Governance, Security & License
 
-MIT License — Xue Studios (`JXUE0`).
+- **License:** [Apache License, Version 2.0](LICENSE) — see [NOTICE](NOTICE).
+- **Security:** See [SECURITY.md](SECURITY.md) (`security@xuestudios.com`).
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
+Copyright 2026 **Xue Studios LLC** ([xuestudios.com](https://xuestudios.com)).
