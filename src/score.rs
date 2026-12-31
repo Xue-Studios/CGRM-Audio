@@ -216,6 +216,31 @@ fn split_token_parts(raw: &str) -> Result<(&str, f64, f64), String> {
     Ok((pitch_part, dur, vel))
 }
 
+/// Notes joined by commas that look like a chord whose brackets are missing: `C4,E4,G4:2`, where
+/// only the last note has beats, or `C4,E4,G4 F4,A4,C5`. They are played one after the other.
+pub fn chord_without_brackets(pattern: &str) -> Option<String> {
+    let mut outside = String::new();
+    let mut depth = 0;
+    for c in pattern.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ if depth <= 0 => outside.push(c),
+            _ => {}
+        }
+    }
+    let joined = outside.split(',').map(str::trim).collect::<Vec<_>>().join(",");
+    let groups: Vec<&str> = joined.split_whitespace().collect();
+    groups.iter().find(|g| {
+        let notes: Vec<&str> = g.split(',').collect();
+        let (last, before) = notes.split_last().unwrap();
+        !before.is_empty()
+            && before.iter().all(|n| n.starts_with(|c: char| c.is_ascii_alphabetic()) && !n.contains([':', '@']))
+            && last.starts_with(|c: char| c.is_ascii_alphabetic())
+            && (last.contains(':') || groups.len() > 1)
+    }).map(|g| g.to_string())
+}
+
 /// Parse a compact pattern string into beat-aligned `NoteEvent`s.
 pub fn parse_pattern(
     pattern: &str,

@@ -45,6 +45,7 @@ Use `cgrm-audio` to synthesize deterministic stereo `.wav` audio, `1600x900` tim
 - `math`: safe `float64` formula in `"math_code"` computing stereo `l` and `r` from `t`, `dur`, `sr`, `pi`, `tau`, `sin`, `cos`, `exp`, `sqrt`, `hypot`, `clamp`, `mix`, `smoothstep`, `noise(x,y)`, `fbm(x,y)`. Always set `"duration_s"` when using only `math` tracks.
 
 ## Limits
+- A chord needs brackets, `[C4,E4,G4]:2`. Without them, `C4,E4,G4:2` is three notes in a row, and `warnings` says so.
 - Up to 60 s, 24 tracks, `bpm` 30 to 300, `sample_rate` 22050, 44100 or 48000, `repeat` 1 to 32. Outside them, and with a misspelt field, the answer is an error.
 - In `math_code` every variable needs a value before it is used and names are case-sensitive. Nothing is kept between samples: write phases from `t` (`sin(tau * 440 * t)`), never `phi += ...`.
 - In `math_code`, write every product with `*`, end with `l = ...; r = ...`, and write a range as `(1 < t) * (t < 2)`. `//` starts a comment. A tone that the file can't hold (above half the sample rate) is an error.

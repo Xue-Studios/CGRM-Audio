@@ -278,3 +278,18 @@ fn the_picture_shows_the_loudest_tone_where_it_is() {
     let got = brightest_row(&formula("s = 0.4 * sin(tau * 2000 * t); l = s; r = 0 - s", 1.0)) * 4400.0;
     assert!((got - 2000.0).abs() < 44.0, "{got}");
 }
+
+#[test]
+fn a_chord_without_brackets_is_said() {
+    let warned = |pattern: &str| {
+        let w = render(&note(r#""engine":"fm""#, pattern)).unwrap().diagnostics.warnings;
+        w.iter().find(|w| w.contains("For a chord write")).cloned()
+    };
+    assert!(warned("C4,E4,G4:2").unwrap().contains("[C4,E4,G4]:2"));
+    assert!(warned("C4, E4, G4:2@0.5").unwrap().contains("[C4,E4,G4]:2@0.5"));
+    assert!(warned("C4,E4,G4 F4,A4,C5").unwrap().contains("[C4,E4,G4]."));
+    // Chords, and melodies that say what they are
+    for fine in ["[C4,E4,G4]:2", "[C4,E4,G4]:2,[F4,A4,C5]:2", "C4:1,E4:1,G4:2", "C4 E4 G4:2", "C4,D4,E4,F4", "C4:1 ~:1 [E4,G4]:1"] {
+        assert_eq!(warned(fine), None, "{fine}");
+    }
+}
