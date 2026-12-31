@@ -3,7 +3,7 @@
 //! Used for exact scientific acoustics (Doppler effect, acoustic beating, standing waves,
 //! Fourier series, procedural rain/ocean/wind via deterministic `noise`/`fbm`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MAX_TOKENS: usize = 900;
 const MAX_DEPTH: usize = 24;
@@ -160,6 +160,8 @@ struct Parser {
     depth: usize,
     var_slots: HashMap<String, usize>,
     next_slot: usize,
+    /// Variables with a value at this point of the formula.
+    known: HashSet<String>,
 }
 
 impl Parser {
@@ -176,12 +178,12 @@ impl Parser {
             depth: 0,
             var_slots,
             next_slot: 5,
+            known: ["t", "dur", "sr"].map(String::from).into(),
         }
     }
 
     fn slot_for(&mut self, name: &str) -> Result<usize, String> {
-        let low = name.to_ascii_lowercase();
-        if let Some(&s) = self.var_slots.get(&low) {
+        if let Some(&s) = self.var_slots.get(name) {
             return Ok(s);
         }
         if self.next_slot >= 64 {
@@ -189,8 +191,19 @@ impl Parser {
         }
         let s = self.next_slot;
         self.next_slot += 1;
-        self.var_slots.insert(low, s);
+        self.var_slots.insert(name.to_string(), s);
         Ok(s)
+    }
+
+    /// Reads a variable. One without a value used to count as 0 (a silent track), and
+    /// one kept from the sample before was lost every 4096 samples (a click).
+    fn read(&mut self, name: &str) -> Result<usize, String> {
+        if !self.known.contains(name) {
+            return Err(format!(
+                "'{name}' has no value yet. Each sample is computed from t alone: give it a value first, and write phases from t, for example sin(tau * 440 * t)."
+            ));
+        }
+        self.slot_for(name)
     }
 
     fn peek(&self, off: usize) -> &Tok {
@@ -227,12 +240,13 @@ impl Parser {
                     self.eat();
                     let expr = self.parse_ternary()?;
                     let slot = self.slot_for(&name)?;
+                    self.known.insert(name);
                     Stmt { target: Some(slot), expr }
                 } else if matches!(op.as_str(), "+=" | "-=" | "*=" | "/=") {
                     self.eat();
                     self.eat();
                     let rhs = self.parse_ternary()?;
-                    let slot = self.slot_for(&name)?;
+                    let slot = self.read(&name)?;
                     let bin = match op.as_str() {
                         "+=" => BinOp::Add,
                         "-=" => BinOp::Sub,
@@ -259,6 +273,9 @@ impl Parser {
         }
         if stmts.is_empty() {
             return Err("Empty audio DSL.".into());
+        }
+        if self.known.contains("L") && !self.known.contains("l") {
+            return Err("Write the output channels in lower case: l and r.".into());
         }
         Ok(stmts)
     }
@@ -386,7 +403,7 @@ impl Parser {
                     "pi" => Ok(Expr::Num(std::f64::consts::PI)),
                     "tau" => Ok(Expr::Num(std::f64::consts::TAU)),
                     "e" => Ok(Expr::Num(std::f64::consts::E)),
-                    _ => Ok(Expr::Var(self.slot_for(&low)?)),
+                    _ => Ok(Expr::Var(self.read(&name)?)),
                 }
             }
             other => Err(format!("Unexpected token {other:?} in audio DSL.")),
@@ -575,6 +592,10 @@ pub fn compile_audio_dsl(src: &str) -> Result<CompiledAudioDsl, String> {
     })
 }
 
+/// Loudest value a formula may give before it is cut.
+pub const FORMULA_LIMIT: f64 = 2.0;
+
+/// Left and right, not yet limited to `FORMULA_LIMIT`.
 pub fn eval_audio_sample(compiled: &CompiledAudioDsl, env: &mut [f64]) -> (f64, f64) {
     env[SLOT_L] = f64::NAN;
     env[SLOT_R] = f64::NAN;
@@ -587,7 +608,7 @@ pub fn eval_audio_sample(compiled: &CompiledAudioDsl, env: &mut [f64]) -> (f64, 
     }
     let l = if env[SLOT_L].is_finite() { env[SLOT_L] } else { last };
     let r = if env[SLOT_R].is_finite() { env[SLOT_R] } else { l };
-    (l.clamp(-2.0, 2.0), r.clamp(-2.0, 2.0))
+    (l, r)
 }
 
 #[cfg(test)]

@@ -56,7 +56,8 @@ Engines:
 Pattern tokens: `NOTE:BEATS@VEL` (`D4:1`, chords use COMMAS ONLY `[C3,Eb3,G3]:4@0.65`, rest `~:0.5`, Hz `440Hz:2`).
 STRICT RULES:
 1. Inside `"pattern"`, NEVER write prose descriptions (like "arpeggio" or "melody"). Write ONLY concrete note/chord/rest tokens (`[C3,Eb3,G3]:4@0.65`).
-2. Inside `"math_code"`, audible tones MUST multiply the envelope by an oscillator (e.g. `sin(tau * 440 * t)`). For stereo panning, ALWAYS MULTIPLY `l = s * pan_l; r = s * pan_r` (NEVER add pan to `s`, which creates DC offset!). For Doppler physics, integrate exact retarded phase `phi = tau * f0 * (t - dist / c)`."#;
+2. Inside `"math_code"`, audible tones MUST multiply the envelope by an oscillator (e.g. `sin(tau * 440 * t)`). For stereo panning, ALWAYS MULTIPLY `l = s * pan_l; r = s * pan_r` (NEVER add pan to `s`, which creates DC offset!). For a source passing at speed `v` and distance `d`, use the time the sound left it: `ts = t - t_pass; te = (c*c*ts - sqrt(c*c*v*v*ts*ts + (c*c - v*v)*d*d)) / (c*c - v*v); x = v*te; phi = tau * f0 * te`.
+3. Every variable needs a value before it is used, and names are case-sensitive. Nothing is kept from one sample to the next: write phases from `t`, never `phi += ...`."#;
 
 pub fn list_presets() -> &'static [&'static str] {
     &["symphony", "doppler", "beats_harmonics", "rain_harp"]
@@ -189,16 +190,18 @@ pub fn preset_spec(name: &str) -> Result<AudioSpec, String> {
                 name: "doppler_source".into(),
                 synth: SynthParams { engine: "math".into(), ..Default::default() },
                 pattern: None,
-                // Exact retarded-time phase integral:
+                // Exact retarded time: the sound heard at t left the source at te, with te + r(te)/c = t.
                 // Source moves along x(t) = v*(t - 3.0) with v = 65 m/s, lateral offset d = 16 m, c = 343 m/s.
-                // Observed frequency: f_obs(t) = f0 * (1 - v*x/(c*r)) -> sweeps 523 Hz -> 440 Hz -> 357 Hz!
+                // Heard frequency: f0 / (1 + v*x/(c*r)) at te -> from 543 Hz down to 370 Hz.
+                // (Using r at t instead of te gives a moving listener: 523 Hz to 357 Hz.)
                 // 3 harmonic partials (1f, 2f, 3f) make the S-shaped Doppler curve unmistakable in the spectrogram.
                 math_code: Some(
                     "v = 65.0; d = 16.0; c = 343.0; \
-                     x = v * (t - 3.0); \
+                     ts = t - 3.0; \
+                     te = (c * c * ts - sqrt(c * c * v * v * ts * ts + (c * c - v * v) * d * d)) / (c * c - v * v); \
+                     x = v * te; \
                      r = hypot(x, d); \
-                     t_ret = t - r / c; \
-                     phi = tau * 440.0 * t_ret; \
+                     phi = tau * 440.0 * te; \
                      att = (d / r) ** 0.72; \
                      horn = 0.62 * sin(phi) + 0.28 * sin(2.0 * phi) + 0.14 * sin(3.0 * phi) + 0.07 * sin(4.0 * phi); \
                      env = smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(5.6, 6.0, t)); \

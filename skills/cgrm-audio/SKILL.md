@@ -43,3 +43,8 @@ Use `cgrm-audio` to synthesize deterministic stereo `.wav` audio, `1600x900` tim
 - `karplus`: `cutoff_hz`, `damping` (`0.97..0.999`) -> acoustic harp, guitar, pizzicato.
 - `percussion`: `kick`, `snare`, `hihat`, `clap`, `timpani`.
 - `math`: safe `float64` formula in `"math_code"` computing stereo `l` and `r` from `t`, `dur`, `sr`, `pi`, `tau`, `sin`, `cos`, `exp`, `sqrt`, `hypot`, `clamp`, `mix`, `smoothstep`, `noise(x,y)`, `fbm(x,y)`. Always set `"duration_s"` when using only `math` tracks.
+
+## Limits
+- Up to 60 s, 24 tracks, `bpm` 30 to 300, `sample_rate` 22050, 44100 or 48000, `repeat` 1 to 32. Outside them, and with a misspelt field, the answer is an error.
+- In `math_code` every variable needs a value before it is used and names are case-sensitive. Nothing is kept between samples: write phases from `t` (`sin(tau * 440 * t)`), never `phi += ...`.
+- `clipped_samples` above 0 means that the wave was cut: lower the amplitude.

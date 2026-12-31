@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::score::NoteEvent;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Adsr {
     #[serde(default = "def_attack")]
     pub attack: f64,
@@ -94,6 +95,7 @@ impl DetRng {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SynthParams {
     /// "karplus" | "fm" | "subtractive" | "percussion" | "math"
     pub engine: String,
@@ -263,10 +265,12 @@ fn render_karplus(
     out_r: &mut [f64],
 ) {
     let sr_f = sr as f64;
-    let delay_f = (sr_f / freq.clamp(30.0, 5000.0)).max(4.0);
-    let delay_int = delay_f.floor() as usize;
-    let frac = delay_f - delay_int as f64;
-    let buf_len = delay_int + 2;
+    // One trip around the loop has to last one period. The two-point average below
+    // adds half a sample; without it, and with a longer buffer, notes came out flat
+    // (a third of a semitone at A4, one and a half at A6).
+    let period = (sr_f / freq).max(4.0) - 0.5;
+    let buf_len = period.ceil() as usize;
+    let frac = buf_len as f64 - period;
 
     // Plucked string excitation: gentle smoothed deterministic noise burst
     let mut rng = DetRng::new(seed ^ freq.to_bits());
@@ -294,7 +298,7 @@ fn render_karplus(
         let t = i as f64 / sr_f;
         let idx0 = pos % buf_len;
         let idx1 = (pos + 1) % buf_len;
-        // Fractional linear interpolation for exact concert tuning
+        // Between a delay of `buf_len` and of `buf_len - 1` samples
         let s0 = buf[idx0];
         let s1 = buf[idx1];
         let y = s0 * (1.0 - frac) + s1 * frac;
@@ -341,12 +345,13 @@ fn render_subtractive(
     let mut p_lo = 0.17;
     let mut p_hi = 0.63;
 
-    // Chamberlin 2-pole State-Variable Lowpass Filter (per channel)
+    // 2-pole State-Variable Lowpass Filter (per channel), in its implicit form: the
+    // Chamberlin form it replaces blew up with bright settings (cutoff above sr/6).
     let base_cut = params.cutoff_hz.clamp(120.0, sr_f * 0.42);
     let q = params.resonance.clamp(0.55, 6.0);
     let damp = 1.0 / q;
-    let (mut lp_l, mut bp_l) = (0.0, 0.0);
-    let (mut lp_r, mut bp_r) = (0.0, 0.0);
+    let mut state_l = (0.0, 0.0);
+    let mut state_r = (0.0, 0.0);
 
     for i in 0..n {
         let t = i as f64 / sr_f;
@@ -371,19 +376,25 @@ fn render_subtractive(
 
         // Gentle envelope modulation on cutoff for expressive brass/string swell
         let cut = (base_cut * (0.45 + 0.55 * env)).clamp(100.0, sr_f * 0.42);
-        let f_coeff = 2.0 * (std::f64::consts::PI * cut / sr_f).sin();
-
-        let hp_l = raw_l - lp_l - damp * bp_l;
-        bp_l += f_coeff * hp_l;
-        lp_l += f_coeff * bp_l;
-
-        let hp_r = raw_r - lp_r - damp * bp_r;
-        bp_r += f_coeff * hp_r;
-        lp_r += f_coeff * bp_r;
+        let g = (std::f64::consts::PI * cut / sr_f).tan();
+        let lp_l = svf_lowpass(&mut state_l, raw_l, g, damp);
+        let lp_r = svf_lowpass(&mut state_r, raw_r, g, damp);
 
         out_l[start_idx + i] += lp_l * env * g_l * 0.72;
         out_r[start_idx + i] += lp_r * env * g_r * 0.72;
     }
+}
+
+/// One sample of a trapezoidal state-variable lowpass. Stable for any cutoff below sr/2.
+#[inline]
+fn svf_lowpass(state: &mut (f64, f64), x: f64, g: f64, damp: f64) -> f64 {
+    let (ic1, ic2) = *state;
+    let a1 = 1.0 / (1.0 + g * (g + damp));
+    let v3 = x - ic2;
+    let v1 = a1 * ic1 + g * a1 * v3;
+    let v2 = ic2 + g * v1;
+    *state = (2.0 * v1 - ic1, 2.0 * v2 - ic2);
+    v2
 }
 
 fn render_percussion(
