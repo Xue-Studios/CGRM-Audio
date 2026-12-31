@@ -9,14 +9,19 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::math_dsl::{compile_audio_dsl, eval_audio_sample, SLOT_DUR, SLOT_SR, SLOT_T};
+use crate::math_dsl::{compile_audio_dsl, eval_audio_sample, FORMULA_LIMIT, SLOT_DUR, SLOT_SR, SLOT_T};
 use crate::score::parse_pattern;
 use crate::synth::{render_note_into, SynthParams};
 
 const MAX_DURATION_S: f64 = 60.0;
 const MIN_DURATION_S: f64 = 0.25;
+/// Seconds of sound of all the notes together: a bound on work, not on time.
+const MAX_NOTE_SECONDS: f64 = 3_000.0;
+const ENGINES: [&str; 5] = ["subtractive", "fm", "karplus", "percussion", "math"];
+const WAVEFORMS: [&str; 8] = ["saw", "sawtooth", "square", "sqr", "tri", "triangle", "sine", "sin"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AudioSpec {
     #[serde(default = "def_title")]
     pub title: String,
@@ -42,6 +47,7 @@ fn def_tuning() -> f64 { 440.0 }
 fn def_reverb() -> f64 { 0.22 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TrackSpec {
     #[serde(default = "def_track_name")]
     pub name: String,
@@ -94,6 +100,7 @@ pub struct AudioDiagnostics {
     pub top_peaks_hz: Vec<f64>,
     pub spectral_centroid_hz: f64,
     pub silence_pct: f64,
+    /// Samples that were cut or bent. Above 0, the sound is not the formula's.
     pub clipped_samples: usize,
     pub stereo_corr: f64,
     pub sha256: String,
@@ -168,7 +175,7 @@ pub fn hann_fft_magnitudes(samples: &[f64]) -> Vec<f64> {
     debug_assert!(n.is_power_of_two());
     let mut re = vec![0.0_f64; n];
     let mut im = vec![0.0_f64; n];
-    let denom = (n.saturating_sub(1)).max(1) as f64;
+    let denom = n as f64; // periodic window: `n - 1` is for filters and shifts the peaks
     for i in 0..n {
         let w = 0.5 * (1.0 - (TAU * i as f64 / denom).cos());
         re[i] = samples[i] * w;
@@ -291,31 +298,36 @@ fn encode_wav_16bit(left: &[f64], right: &[f64], sr: u32) -> (Vec<u8>, String, u
     (wav, sha256, clipped)
 }
 
-/// Estimate dominant frequency, top 5 spectral peaks (parabolic sub-bin Hz), and spectral centroid.
+/// Tones below this are not looked for.
+const MIN_TONE_HZ: f64 = 15.0;
+
+/// Estimate dominant frequency, top 5 spectral peaks (sub-bin Hz), and spectral centroid.
+/// The whole signal is read, and left and right add their power, so that opposite
+/// phases don't cancel.
 fn analyze_spectrum(left: &[f64], right: &[f64], sr: u32) -> (f64, Vec<f64>, f64) {
     let n = left.len();
-    let fft_len = 16384usize.min(n.next_power_of_two() / 2).max(256);
+    let fft_len = 65536usize.min(n.next_power_of_two() / 2).max(256);
     if n < fft_len {
         return (0.0, Vec::new(), 0.0);
     }
-    let frames = 8usize.min(n / fft_len).max(1);
+    let frames = (n - fft_len).div_ceil(fft_len / 2) + 1;
     let step = if frames > 1 { (n - fft_len) / (frames - 1) } else { 0 };
+    let spectra: Vec<(Vec<f64>, Vec<f64>)> = (0..frames)
+        .into_par_iter()
+        .map(|f| {
+            let range = f * step..f * step + fft_len;
+            (hann_fft_magnitudes(&left[range.clone()]), hann_fft_magnitudes(&right[range]))
+        })
+        .collect();
     let mut acc = vec![0.0_f64; fft_len / 2 + 1];
-    let mut mono = vec![0.0_f64; fft_len];
-
-    for f in 0..frames {
-        let off = f * step;
-        for i in 0..fft_len {
-            mono[i] = 0.5 * (left[off + i] + right[off + i]);
-        }
-        let mags = hann_fft_magnitudes(&mono);
-        for (a, m) in acc.iter_mut().zip(mags.iter()) {
-            *a += m * m;
+    for (l, r) in &spectra {
+        for (a, (x, y)) in acc.iter_mut().zip(l.iter().zip(r)) {
+            *a += 0.5 * (x * x + y * y);
         }
     }
 
     let bin_hz = sr as f64 / fft_len as f64;
-    let min_bin = ((25.0 * fft_len as f64) / sr as f64).ceil() as usize;
+    let min_bin = (((MIN_TONE_HZ * fft_len as f64) / sr as f64).ceil() as usize).max(3);
 
     let mut num_c = 0.0_f64;
     let mut den_c = 0.0_f64;
@@ -335,15 +347,14 @@ fn analyze_spectrum(left: &[f64], right: &[f64], sr: u32) -> (f64, Vec<f64>, f64
     let max_power = peaks[0].0;
 
     let interp_hz = |k: usize| -> f64 {
+        // With a Hann window, the ratio between the two highest bins gives the exact
+        // place of a steady tone. A parabola through three bins was off by up to 0.14 Hz.
         let y0 = acc[k.saturating_sub(1)].sqrt();
         let y1 = acc[k].sqrt();
         let y2 = acc[(k + 1).min(acc.len() - 1)].sqrt();
-        let denom = y0 - 2.0 * y1 + y2;
-        let delta = if denom.abs() > 1e-12 {
-            (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5)
-        } else {
-            0.0
-        };
+        let ratio = y0.max(y2) / y1.max(1e-300);
+        let side = if y2 >= y0 { 1.0 } else { -1.0 };
+        let delta = (side * (2.0 * ratio - 1.0) / (ratio + 1.0)).clamp(-0.5, 0.5);
         (((k as f64 + delta) * bin_hz) * 100.0).round() / 100.0
     };
 
@@ -375,12 +386,20 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
         return Err("AudioSpec supports at most 24 tracks.".into());
     }
 
+    // Out of range is an error. Changing the value and saying nothing gave a sound
+    // that was not the one asked for, with a report that looked right.
     let sr = match spec.sample_rate {
         22_050 | 44_100 | 48_000 => spec.sample_rate,
-        _ => 44_100,
+        other => return Err(format!("sample_rate {other} is not supported. Use 22050, 44100 or 48000.")),
     };
-    let bpm = spec.bpm.clamp(30.0, 300.0);
-    let tuning_a4 = spec.tuning_a4.clamp(400.0, 480.0);
+    let within = |name: &str, v: f64, lo: f64, hi: f64| {
+        if (lo..=hi).contains(&v) { Ok(v) } else { Err(format!("{name} is {v}. It must be between {lo} and {hi}.")) }
+    };
+    let bpm = within("bpm", spec.bpm, 30.0, 300.0)?;
+    let tuning_a4 = within("tuning_a4", spec.tuning_a4, 400.0, 480.0)?;
+    if let Some(d) = spec.duration_s {
+        within("duration_s", d, MIN_DURATION_S, MAX_DURATION_S)?;
+    }
     let sec_per_beat = 60.0 / bpm;
 
     // Pre-parse all tracks & validate before allocating sample buffers
@@ -398,9 +417,20 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
 
     let mut parsed = Vec::with_capacity(spec.tracks.len());
     let mut inferred_dur_s = 0.0_f64;
+    let mut note_seconds = 0.0_f64;
 
     for (idx, tr) in spec.tracks.iter().enumerate() {
         let eng = tr.synth.engine.to_ascii_lowercase();
+        if !ENGINES.contains(&eng.as_str()) {
+            return Err(format!("Track '{}': unknown engine '{}'. Use {}.", tr.name, tr.synth.engine, ENGINES.join(", ")));
+        }
+        if eng == "subtractive" && !WAVEFORMS.contains(&tr.synth.waveform.to_ascii_lowercase().as_str()) {
+            return Err(format!("Track '{}': unknown waveform '{}'. Use saw, square, tri or sine.", tr.name, tr.synth.waveform));
+        }
+        if !(1..=32).contains(&tr.repeat) {
+            return Err(format!("Track '{}': repeat is {}. It must be between 1 and 32.", tr.name, tr.repeat));
+        }
+        within(&format!("Track '{}': release", tr.name), tr.synth.adsr.release, 0.0, 20.0)?;
         if eng == "math" {
             let code = tr
                 .math_code
@@ -418,80 +448,94 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
             let (events, end_beat) = parse_pattern(pat, tr.start_beat, tr.repeat, tuning_a4)?;
             let tail = tr.synth.adsr.release.max(0.4) + if spec.reverb > 0.05 { 1.1 } else { 0.15 };
             inferred_dur_s = inferred_dur_s.max(end_beat * sec_per_beat + tail);
+            let top = if eng == "karplus" { 5_000.0 } else { 0.45 * sr as f64 };
+            if let Some(ev) = events.iter().find(|e| e.drum_kind.is_none() && !(if eng == "karplus" { 30.0 } else { 0.0 }..=top).contains(&e.freq_hz)) {
+                return Err(format!("Track '{}': {:.1} Hz is out of the range of '{eng}' (up to {top:.0} Hz).", tr.name, ev.freq_hz));
+            }
+            note_seconds += events.iter().map(|e| e.duration_beats * sec_per_beat + tr.synth.adsr.release).map(|d| d.min(MAX_DURATION_S)).sum::<f64>();
+            if note_seconds > MAX_NOTE_SECONDS {
+                return Err("The score has too many notes sounding at once. Use fewer notes, a shorter release or fewer repeats.".into());
+            }
             let seed = 0x517C_C1B7_2722_0A95_u64.wrapping_mul((idx as u64) + 1);
             parsed.push(ParsedTrack::Score { spec: tr, events, seed });
         }
     }
 
     let total_dur_s = match spec.duration_s {
-        Some(d) if d.is_finite() && d > 0.0 => d.clamp(MIN_DURATION_S, MAX_DURATION_S),
-        _ => {
-            if inferred_dur_s <= 0.0 {
-                4.0
-            } else {
-                inferred_dur_s.clamp(MIN_DURATION_S, MAX_DURATION_S)
-            }
+        Some(d) => d,
+        None if inferred_dur_s <= 0.0 => 4.0,
+        None if inferred_dur_s > MAX_DURATION_S => {
+            return Err(format!("The score lasts {inferred_dur_s:.0} s and the limit is {MAX_DURATION_S} s. Shorten it, or set duration_s to keep the start."));
         }
+        None => inferred_dur_s.max(MIN_DURATION_S),
     };
     let num_samples = (total_dur_s * sr as f64).round() as usize;
 
     // Render each track independently in parallel, then sum in strict track order for bit-exact determinism
-    let track_buffers: Vec<(Vec<f64>, Vec<f64>)> = parsed
-        .par_iter()
-        .map(|pt| {
-            let mut l = vec![0.0_f64; num_samples];
-            let mut r = vec![0.0_f64; num_samples];
-            match pt {
-                ParsedTrack::Score { spec: tr, events, seed } => {
-                    let gain = tr.gain.clamp(0.0, 2.0);
-                    let pan = tr.pan.clamp(-1.0, 1.0);
-                    for (n_idx, ev) in events.iter().enumerate() {
-                        let note_seed = seed.wrapping_add((n_idx as u64).wrapping_mul(0x9E37_79B9));
-                        render_note_into(ev, &tr.synth, bpm, sr, gain, pan, note_seed, &mut l, &mut r);
-                    }
-                }
-                ParsedTrack::Math { spec: tr, compiled } => {
-                    let gain = tr.gain.clamp(0.0, 2.0);
-                    let pan = tr.pan.clamp(-1.0, 1.0);
-                    let p = (pan + 1.0) * 0.25 * PI;
-                    let g_l = gain * p.cos() * std::f64::consts::SQRT_2;
-                    let g_r = gain * p.sin() * std::f64::consts::SQRT_2;
-                    let sr_f = sr as f64;
-                    let chunk = 4096usize;
-
-                    // Compute stereo chunks in parallel, deterministically indexed by sample number
-                    let pairs: Vec<(f64, f64)> = (0..num_samples)
-                        .into_par_iter()
-                        .chunks(chunk)
-                        .flat_map_iter(|indices| {
-                            let mut env = vec![0.0_f64; compiled.slot_count];
-                            env[SLOT_DUR] = total_dur_s;
-                            env[SLOT_SR] = sr_f;
-                            indices.into_iter().map(move |i| {
-                                env[SLOT_T] = i as f64 / sr_f;
-                                let (sl, sr_v) = eval_audio_sample(compiled, &mut env);
-                                (sl * g_l, sr_v * g_r)
-                            })
-                        })
-                        .collect();
-
-                    for (i, (sl, sr_v)) in pairs.into_iter().enumerate() {
-                        l[i] = sl;
-                        r[i] = sr_v;
-                    }
-                }
-            }
-            (l, r)
-        })
-        .collect();
-
     let mut mix_l = vec![0.0_f64; num_samples];
     let mut mix_r = vec![0.0_f64; num_samples];
-    for (tl, tr) in &track_buffers {
-        for i in 0..num_samples {
-            mix_l[i] += tl[i];
-            mix_r[i] += tr[i];
-        }
+    // Samples whose shape was changed: cut in a formula, or bent by the limiter below.
+    let mut limited_samples = 0usize;
+    // A few at a time: 24 long tracks at once needed over 1 GB.
+    for group in parsed.chunks(4) {
+        let track_buffers: Vec<(Vec<f64>, Vec<f64>, usize)> = group
+            .par_iter()
+            .map(|pt| {
+                let mut l = vec![0.0_f64; num_samples];
+                let mut r = vec![0.0_f64; num_samples];
+                let mut limited = 0usize;
+                match pt {
+                    ParsedTrack::Score { spec: tr, events, seed } => {
+                        let gain = tr.gain.clamp(0.0, 2.0);
+                        let pan = tr.pan.clamp(-1.0, 1.0);
+                        for (n_idx, ev) in events.iter().enumerate() {
+                            let note_seed = seed.wrapping_add((n_idx as u64).wrapping_mul(0x9E37_79B9));
+                            render_note_into(ev, &tr.synth, bpm, sr, gain, pan, note_seed, &mut l, &mut r);
+                        }
+                    }
+                    ParsedTrack::Math { spec: tr, compiled } => {
+                        let gain = tr.gain.clamp(0.0, 2.0);
+                        let pan = tr.pan.clamp(-1.0, 1.0);
+                        let p = (pan + 1.0) * 0.25 * PI;
+                        let g_l = gain * p.cos() * std::f64::consts::SQRT_2;
+                        let g_r = gain * p.sin() * std::f64::consts::SQRT_2;
+                        let sr_f = sr as f64;
+                        let chunk = 4096usize;
+
+                        // Compute stereo chunks in parallel, deterministically indexed by sample number
+                        let pairs: Vec<(f64, f64)> = (0..num_samples)
+                            .into_par_iter()
+                            .chunks(chunk)
+                            .flat_map_iter(|indices| {
+                                let mut env = vec![0.0_f64; compiled.slot_count];
+                                env[SLOT_DUR] = total_dur_s;
+                                env[SLOT_SR] = sr_f;
+                                indices.into_iter().map(move |i| {
+                                    env[SLOT_T] = i as f64 / sr_f;
+                                    let (sl, sr_v) = eval_audio_sample(compiled, &mut env);
+                                    (sl, sr_v)
+                                })
+                            })
+                            .collect();
+
+                        for (i, (sl, sr_v)) in pairs.into_iter().enumerate() {
+                            limited += usize::from(sl.abs() > FORMULA_LIMIT) + usize::from(sr_v.abs() > FORMULA_LIMIT);
+                            l[i] = sl.clamp(-FORMULA_LIMIT, FORMULA_LIMIT) * g_l;
+                            r[i] = sr_v.clamp(-FORMULA_LIMIT, FORMULA_LIMIT) * g_r;
+                        }
+                    }
+                }
+                (l, r, limited)
+            })
+            .collect();
+
+        for (tl, tr, limited) in &track_buffers {
+            limited_samples += limited;
+            for i in 0..num_samples {
+                mix_l[i] += tl[i];
+                mix_r[i] += tr[i];
+            }
+    }
     }
 
     // Concert hall stereo reverb
@@ -518,6 +562,7 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
                 v.signum() * (0.90 + 0.08 * ((a - 0.90) / 0.08).tanh())
             }
         };
+        limited_samples += mix_l.iter().chain(mix_r.iter()).filter(|v| v.abs() > 0.90).count();
         for i in 0..num_samples {
             mix_l[i] = soft_knee(mix_l[i]);
             mix_r[i] = soft_knee(mix_r[i]);
@@ -586,12 +631,13 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
     };
     let (dominant_freq_hz, top_peaks_hz, spectral_centroid_hz) = analyze_spectrum(&mix_l, &mix_r, sr);
 
-    let (wav_bytes, sha256, clipped_samples) = encode_wav_16bit(&mix_l, &mix_r, sr);
+    let (wav_bytes, sha256, clipped) = encode_wav_16bit(&mix_l, &mix_r, sr);
+    let clipped_samples = clipped + limited_samples;
     let render_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let mut sci_handoff = BTreeMap::new();
     sci_handoff.insert("duration".into(), AudioSciQuantity { value: (total_dur_s * 1000.0).round() / 1000.0, unit: "s".into() });
-    sci_handoff.insert("rms_level".into(), AudioSciQuantity { value: (rms_db * 100.0).round() / 100.0, unit: "dB".into() });
+    sci_handoff.insert("rms_level".into(), AudioSciQuantity { value: (rms_db * 100.0).round() / 100.0, unit: "dBFS".into() });
     if dominant_freq_hz > 1.0 {
         sci_handoff.insert("dominant_frequency".into(), AudioSciQuantity { value: dominant_freq_hz, unit: "Hz".into() });
         let lambda_air = 343.0 / dominant_freq_hz;

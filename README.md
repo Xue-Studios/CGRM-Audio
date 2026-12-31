@@ -4,17 +4,18 @@
 
 `CGRM-Audio` is a standalone, zero-eval, pure-Rust audio coprocessor built by **Xue Studios LLC** to plug cleanly into any local or cloud LLM pipeline (including `CGRM-Lab`, MCP servers, or standalone CLIs). Instead of running a multi-gigabyte diffusion audio model, an LLM emits a compact JSON score or acoustic formula (`~250–450` tokens), and `CGRM-Audio` compiles it deterministically in IEEE-754 `float64` into:
 
-1. **Bit-exact stereo 16-bit PCM `.wav`** (`SHA-256` verified across runs and platforms).
+1. **Bit-exact stereo 16-bit PCM `.wav`** (the same `SHA-256` on every run).
 2. **Dual-panel `1600×900` scientific `.png`** (Stereo Time-Domain Oscilloscope + Radix-2 FFT STFT Spectrogram).
-3. **Acoustic Diagnostics JSON + `CGRM-Sci` SI Handoff** (`duration_s`, `peak_db`, `rms_db`, `dc_offset_l/r`, `dc_offset_warning`, `dominant_freq_hz`, `top_peaks_hz`, `spectral_centroid_hz`, `silence_pct`, `clipped_samples`, `stereo_corr`, `sha256`, `sci_handoff` with `Hz`, `m` wavelength in air, `dB`, `s`) acting as deterministic "ears" for text-only LLMs.
+3. **Acoustic Diagnostics JSON + `CGRM-Sci` SI Handoff** (`duration_s`, `peak_db`, `rms_db`, `dc_offset_l/r`, `dc_offset_warning`, `dominant_freq_hz`, `top_peaks_hz`, `spectral_centroid_hz`, `silence_pct`, `clipped_samples`, `stereo_corr`, `sha256`, `sci_handoff` with `Hz`, `m` wavelength in air, `dBFS`, `s`) acting as deterministic "ears" for text-only LLMs.
 4. **v0.2.0 Spectral Purity & Resilient Parser:** Linear headroom normalization up to `4.0×` peak (eliminating phantom `tanh` odd harmonics in pure physics sine waves), soft-knee safety limiting for math singularities, bracket-aware chord tokenizer (`[C4, E4, G4]:2`, `[C4:2,E4:2]`, `[D2:2][F2:2]`), and automatic DC-offset detection.
+5. **No silent changes:** An unknown engine, waveform or field, a value out of range or a variable without a value is an error that says what is allowed. `clipped_samples` counts every sample whose shape was cut.
 
 ---
 
 ## Visual Showcase (100% Pure-Rust Output)
 
 ### Sound Travel & Acoustic Doppler Pass-By (`f₀ = 440 Hz`, `v = 65 m/s`, `c = 343 m/s`)
-Exact retarded-time phase integral showing Left (cyan) → Right (amber) stereo propagation and 4 harmonic S-curves sweeping from `~523 Hz` through `440 Hz` down to `~357 Hz` (`24.0 ms` CPU render):
+Exact retarded time of a moving source, solved in closed form. Left (cyan) → Right (amber) stereo propagation and 4 harmonic S-curves, from `~543 Hz` as it approaches down to `~370 Hz` as it leaves:
 
 ![Sound Travel and Doppler Pass-By Spectrogram](docs/assets/doppler.png)
 

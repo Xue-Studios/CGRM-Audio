@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      # The same sound twice must give the same bytes. The hashes are printed so that
+      # Linux and Windows can be compared: each one brings its own sin and exp.
+      - name: Render every preset twice
+        run: |
+          for p in $(./target/release/cgrm-audio list-presets); do
+            for n in 1 2; do
+              ./target/release/cgrm-audio preset "$p" --wav "renders/$p-$n.wav" --png "renders/$p.png" > "renders/$p-$n.json"
+            done
+            cmp "renders/$p-1.wav" "renders/$p-2.wav"
+            echo "$p $(grep -E '"(sha256|dominant_freq_hz)"' "renders/$p-1.json" | tr -d '\n')"
+          done
+      - name: Render every example
+        run: |
+          for f in examples/*.json; do
+            ./target/release/cgrm-audio render --in "$f" --wav renders/example.wav | grep '"clipped_samples": 0'
+          done

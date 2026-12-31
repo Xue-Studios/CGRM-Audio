@@ -26,7 +26,7 @@
         "damping": 0.9955
       },
       "pattern": null,
-      "math_code": "v = 65.0; d = 16.0; c = 343.0; x = v * (t - 3.0); r = hypot(x, d); t_ret = t - r / c; phi = tau * 440.0 * t_ret; att = (d / r) ** 0.72; horn = 0.62 * sin(phi) + 0.28 * sin(2.0 * phi) + 0.14 * sin(3.0 * phi) + 0.07 * sin(4.0 * phi); env = smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(5.6, 6.0, t)); sig = horn * att * env * 0.95; pan = clamp(x / 70.0, -0.95, 0.95); l = sig * sqrt(0.5 * (1.0 - pan)); r = sig * sqrt(0.5 * (1.0 + pan))",
+      "math_code": "v = 65.0; d = 16.0; c = 343.0; ts = t - 3.0; te = (c * c * ts - sqrt(c * c * v * v * ts * ts + (c * c - v * v) * d * d)) / (c * c - v * v); x = v * te; r = hypot(x, d); phi = tau * 440.0 * te; att = (d / r) ** 0.72; horn = 0.62 * sin(phi) + 0.28 * sin(2.0 * phi) + 0.14 * sin(3.0 * phi) + 0.07 * sin(4.0 * phi); env = smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(5.6, 6.0, t)); sig = horn * att * env * 0.95; pan = clamp(x / 70.0, -0.95, 0.95); l = sig * sqrt(0.5 * (1.0 - pan)); r = sig * sqrt(0.5 * (1.0 + pan))",
       "start_beat": 0.0,
       "repeat": 1,
       "gain": 1.0,
