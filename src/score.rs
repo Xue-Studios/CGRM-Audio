@@ -55,6 +55,14 @@ pub fn parse_pitch_hz(token: &str, tuning_a4: f64) -> Result<f64, String> {
                 accidental = 1;
                 idx += 1;
             }
+            _ if t[idx..].starts_with('♯') => {
+                accidental = 1;
+                idx += '♯'.len_utf8();
+            }
+            _ if t[idx..].starts_with('♭') => {
+                accidental = -1;
+                idx += '♭'.len_utf8();
+            }
             'b' | 'B' if idx + 1 < bytes.len() => {
                 accidental = -1;
                 idx += 1;
@@ -65,7 +73,7 @@ pub fn parse_pitch_hz(token: &str, tuning_a4: f64) -> Result<f64, String> {
     let oct_str = &t[idx..];
     let octave: i32 = oct_str
         .parse()
-        .map_err(|_| format!("Invalid octave in note '{t}'."))?;
+        .map_err(|_| format!("'{t}' is not a note. Write letter, # or b, and octave: C4, F#3, Bb4."))?;
     if !(-1..=9).contains(&octave) {
         return Err(format!("Octave out of range (-1..9) in '{t}'."));
     }
@@ -142,6 +150,15 @@ fn tokenize_pattern(pattern: &str) -> Vec<String> {
     tokens
 }
 
+/// How loud a note is, 0 to 1. MIDI's 0 to 127 used to be cut to 1: every note equally loud.
+fn parse_velocity(text: &str, raw: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(v) if (0.0..=1.0).contains(&v) => Ok(v),
+        Ok(v) => Err(format!("Velocity {v} in '{raw}' must be between 0 and 1 (100 of MIDI's 127 is @0.79).")),
+        Err(_) => Err(format!("Invalid velocity in '{raw}'. Write NOTE:BEATS@VELOCITY, for example D4:1@0.6.")),
+    }
+}
+
 /// Split optional `:dur` and `@vel` suffixes strictly AFTER any closing `]` bracket.
 fn split_token_parts(raw: &str) -> Result<(&str, f64, f64), String> {
     let suffix_start = raw.rfind(']').map(|idx| idx + 1).unwrap_or(0);
@@ -150,13 +167,15 @@ fn split_token_parts(raw: &str) -> Result<(&str, f64, f64), String> {
 
     // Parse optional `@vel` in suffix
     let (suf_no_vel, vel) = if let Some((h, v_str)) = suffix.rsplit_once('@') {
-        let v: f64 = v_str
-            .parse()
-            .map_err(|_| format!("Invalid velocity in '{raw}'."))?;
-        (h, v.clamp(0.02, 1.0))
+        (h, parse_velocity(v_str, raw)?)
     } else {
         (suffix, 0.8)
     };
+
+    let head = suf_no_vel.split(':').next().unwrap_or("");
+    if suffix_start > 0 && !head.is_empty() {
+        return Err(format!("After the chord in '{raw}' only :BEATS and @VELOCITY are read, not '{head}'. For example [C4,E4]:2@0.6."));
+    }
 
     // Parse optional `:dur` in suffix
     let (pitch_part, explicit_dur) = if let Some((p, d_str)) = suf_no_vel.rsplit_once(':') {
@@ -204,7 +223,7 @@ pub fn parse_pattern(
     repeat: usize,
     tuning_a4: f64,
 ) -> Result<(Vec<NoteEvent>, f64), String> {
-    let reps = repeat.clamp(1, 32);
+    let reps = repeat.max(1);
     let raw_tokens = tokenize_pattern(pattern);
     if raw_tokens.is_empty() {
         return Ok((Vec::new(), start_offset_beats));
@@ -215,6 +234,9 @@ pub fn parse_pattern(
 
     for _ in 0..reps {
         for raw in &raw_tokens {
+            if raw.chars().all(|c| c == '|') {
+                continue; // a bar line
+            }
             let (pitch_part, dur, vel) = split_token_parts(raw)?;
 
             if pitch_part == "~" || pitch_part.eq_ignore_ascii_case("r") {
@@ -232,28 +254,24 @@ pub fn parse_pattern(
                 if voices.is_empty() {
                     return Err(format!("Empty chord '{raw}'."));
                 }
+                // Beats after the bracket are those of every voice. Without them each voice
+                // keeps its own, and its own loudness always counts.
+                let outer = raw[raw.rfind(']').unwrap_or(0)..].contains(':');
                 for vtok in voices {
-                    // Gracefully strip optional per-voice duration/velocity suffixes inside chords
-                    let vhead = vtok.split_once('@').map(|(a, _)| a).unwrap_or(vtok);
-                    let vpitch = vhead.split_once(':').map(|(a, _)| a).unwrap_or(vhead);
-                    if let Some(dk) = is_drum_token(vpitch) {
-                        events.push(NoteEvent {
-                            start_beat: cursor,
-                            duration_beats: dur,
-                            freq_hz: if dk == "timpani" { 110.0 } else { 60.0 },
-                            velocity: vel,
-                            drum_kind: Some(dk.into()),
-                        });
-                    } else {
-                        let hz = parse_pitch_hz(vpitch, tuning_a4)?;
-                        events.push(NoteEvent {
-                            start_beat: cursor,
-                            duration_beats: dur,
-                            freq_hz: hz,
-                            velocity: vel,
-                            drum_kind: None,
-                        });
-                    }
+                    let (vhead, vvel) = match vtok.split_once('@') {
+                        Some((h, v)) => (h, parse_velocity(v, raw)?),
+                        None => (vtok, vel),
+                    };
+                    let (vpitch, vdur) = match vhead.split_once(':') {
+                        Some((p, d)) => (p, d.parse::<f64>().ok().filter(|d| *d > 0.0 && *d <= 64.0).ok_or_else(|| format!("Invalid duration in '{raw}'."))?),
+                        None => (vhead, dur),
+                    };
+                    let duration_beats = if outer { dur } else { vdur };
+                    let (freq_hz, drum_kind) = match is_drum_token(vpitch) {
+                        Some(dk) => (if dk == "timpani" { 110.0 } else { 60.0 }, Some(dk.to_string())),
+                        None => (parse_pitch_hz(vpitch, tuning_a4)?, None),
+                    };
+                    events.push(NoteEvent { start_beat: cursor, duration_beats, freq_hz, velocity: vvel, drum_kind });
                 }
                 cursor += dur;
                 continue;

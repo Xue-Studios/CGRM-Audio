@@ -41,10 +41,17 @@ Use `cgrm-audio` to synthesize deterministic stereo `.wav` audio, `1600x900` tim
 - `subtractive`: `saw` / `square` / `tri` / `sine` + SVF filter + `detune_cents` unison -> orchestral strings, cello, brass, warm pads.
 - `fm`: `fm_ratio`, `fm_index`, `fm_decay` -> electric piano, celesta, bells, bass.
 - `karplus`: `cutoff_hz`, `damping` (`0.97..0.999`) -> acoustic harp, guitar, pizzicato.
-- `percussion`: `kick`, `snare`, `hihat`, `clap`, `timpani`.
+- `percussion`: `kick`, `snare`, `hihat`, `clap`, `tom`, `timpani`. Drums go only here, and notes only in the other engines.
 - `math`: safe `float64` formula in `"math_code"` computing stereo `l` and `r` from `t`, `dur`, `sr`, `pi`, `tau`, `sin`, `cos`, `exp`, `sqrt`, `hypot`, `clamp`, `mix`, `smoothstep`, `noise(x,y)`, `fbm(x,y)`. Always set `"duration_s"` when using only `math` tracks.
 
 ## Limits
 - Up to 60 s, 24 tracks, `bpm` 30 to 300, `sample_rate` 22050, 44100 or 48000, `repeat` 1 to 32. Outside them, and with a misspelt field, the answer is an error.
 - In `math_code` every variable needs a value before it is used and names are case-sensitive. Nothing is kept between samples: write phases from `t` (`sin(tau * 440 * t)`), never `phi += ...`.
+- In `math_code`, write every product with `*`, end with `l = ...; r = ...`, and write a range as `(1 < t) * (t < 2)`. `//` starts a comment. A tone that the file can't hold (above half the sample rate) is an error.
+- Velocity goes from 0 to 1, `gain` from 0 to 2, `pan` from -1 to 1, `reverb` from 0 to 0.65. Without `reverb`, music gets 0.22 and a piece made only of formulas gets none, so that its levels are exact.
+
+## Reading the report
+- `warnings` first: what was turned down, cut, left out or could not be computed. Empty means that the sound is the one asked for.
+- `dominant_freq_hz` is the strongest line of the spectrum. `dominant_source` says if it is a note that was played or a harmonic of one.
+- `score_end_s` is where the last note ends. `duration_s` also holds its tail and the echo.
 - `clipped_samples` above 0 means that the wave was cut: lower the amplitude.
