@@ -8,7 +8,7 @@
 2. **Dual-panel `1600×900` scientific `.png`** (Stereo Time-Domain Oscilloscope + Radix-2 FFT STFT Spectrogram).
 3. **Acoustic Diagnostics JSON + `CGRM-Sci` SI Handoff** (`duration_s`, `peak_db`, `rms_db`, `dc_offset_l/r`, `dc_offset_warning`, `dominant_freq_hz`, `top_peaks_hz`, `spectral_centroid_hz`, `silence_pct`, `clipped_samples`, `stereo_corr`, `sha256`, `sci_handoff` with `Hz`, `m` wavelength in air, `dBFS`, `s`) acting as deterministic "ears" for text-only LLMs.
 4. **v0.2.0 Spectral Purity & Resilient Parser:** Linear headroom normalization up to `4.0×` peak (eliminating phantom `tanh` odd harmonics in pure physics sine waves), soft-knee safety limiting for math singularities, bracket-aware chord tokenizer (`[C4, E4, G4]:2`, `[C4:2,E4:2]`, `[D2:2][F2:2]`), and automatic DC-offset detection.
-5. **No silent changes:** An unknown engine, waveform or field, a value out of range or a variable without a value is an error that says what is allowed. `clipped_samples` counts every sample whose shape was cut.
+5. **No silent changes:** An unknown engine, waveform or field, a value out of range or a variable without a value is an error that says what is allowed. `clipped_samples` counts every sample whose shape was cut, and `warnings` lists whatever was changed: a mix turned down, a score longer than `duration_s`, a division by zero in a formula.
 
 ---
 
@@ -44,7 +44,7 @@ Continuous stereo fractal noise rain ambience layered with physical Karplus-Stro
    - `subtractive`: Band-limited polyBLEP (`saw`/`square`/`tri`/`sine`) + 2-pole Chamberlin SVF resonant lowpass + 3-voice stereo unison detune (symphonic strings, cello, brass, pads).
    - `fm`: 2-operator FM synthesis with exponential index decay (electric piano, celesta, bells, warm bass).
    - `karplus`: Physical Karplus-Strong fractional-delay plucked string synthesis (concert harp, guitar, pizzicato).
-   - `percussion`: Physical percussion models (`kick`, `snare`, `hihat`, `clap`, `timpani`).
+   - `percussion`: Physical percussion models (`kick`, `snare`, `hihat`, `clap`, `tom`, `timpani`).
    - `math`: Zero-eval bounded `float64` formula compiler `t -> (l, r)` with deterministic `noise(x,y)` and `fbm(x,y)` for exact acoustic physics.
 
 ## Quick Start

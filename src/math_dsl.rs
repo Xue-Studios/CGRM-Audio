@@ -91,20 +91,30 @@ pub struct CompiledAudioDsl {
     pub var_slots: HashMap<String, usize>,
 }
 
-fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
+/// The tokens, and the line each one is on.
+fn tokenize(src: &str) -> Result<(Vec<Tok>, Vec<usize>), String> {
     if src.len() > MAX_CODE_LEN {
         return Err(format!("Audio DSL exceeds {MAX_CODE_LEN} bytes."));
     }
     let bytes = src.as_bytes();
     let mut i = 0;
     let mut toks = Vec::new();
+    let mut lines: Vec<usize> = Vec::new();
+    let mut line = 0;
     while i < bytes.len() {
+        lines.resize(toks.len(), line);
         let c = bytes[i] as char;
         if c.is_ascii_whitespace() {
+            line += usize::from(c == '\n');
             i += 1;
             continue;
         }
         if c == '#' || (c == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/') {
+            // In Python `//` divides, and as a comment it hid the rest of the formula.
+            let after_value = matches!(toks.last(), Some(Tok::Num(_) | Tok::Id(_))) || matches!(toks.last(), Some(Tok::Op(s)) if s == ")");
+            if c == '/' && after_value && lines.last() == Some(&line) {
+                return Err("'//' starts a comment here. To divide and drop the fraction write floor(a / b); before a comment write ';'.".into());
+            }
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
@@ -150,12 +160,15 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
             return Err(format!("Audio DSL token limit ({MAX_TOKENS}) exceeded."));
         }
     }
+    lines.resize(toks.len(), line);
     toks.push(Tok::Eof);
-    Ok(toks)
+    lines.push(line + 1);
+    Ok((toks, lines))
 }
 
 struct Parser {
     toks: Vec<Tok>,
+    lines: Vec<usize>,
     pos: usize,
     depth: usize,
     var_slots: HashMap<String, usize>,
@@ -164,8 +177,18 @@ struct Parser {
     known: HashSet<String>,
 }
 
+impl Tok {
+    fn text(&self) -> String {
+        match self {
+            Tok::Num(v) => format!("'{v}'"),
+            Tok::Id(s) | Tok::Op(s) => format!("'{s}'"),
+            Tok::Eof => "the end".into(),
+        }
+    }
+}
+
 impl Parser {
-    fn new(toks: Vec<Tok>) -> Self {
+    fn new((toks, lines): (Vec<Tok>, Vec<usize>)) -> Self {
         let mut var_slots = HashMap::new();
         var_slots.insert("t".into(), SLOT_T);
         var_slots.insert("dur".into(), SLOT_DUR);
@@ -174,6 +197,7 @@ impl Parser {
         var_slots.insert("r".into(), SLOT_R);
         Self {
             toks,
+            lines,
             pos: 0,
             depth: 0,
             var_slots,
@@ -221,7 +245,7 @@ impl Parser {
     fn expect_op(&mut self, expected: &str) -> Result<(), String> {
         match self.eat() {
             Tok::Op(ref s) if s == expected => Ok(()),
-            other => Err(format!("Expected '{expected}', found {other:?}.")),
+            other => Err(format!("Expected '{expected}', found {}. Write products with *, as in 2 * pi.", other.text())),
         }
     }
 
@@ -269,15 +293,39 @@ impl Parser {
             }
             if matches!(self.peek(0), Tok::Op(s) if s == ";") {
                 self.eat();
+            } else if !matches!(self.peek(0), Tok::Eof) && self.lines[self.pos] == self.lines[self.pos - 1] {
+                // `0.5 sin(t)` was two statements: the number, and a sine that nobody heard.
+                return Err(format!("Before {} there is no operator or ';'. Write products with *, as in 0.5 * sin(t).", self.peek(0).text()));
             }
         }
         if stmts.is_empty() {
             return Err("Empty audio DSL.".into());
         }
-        if self.known.contains("L") && !self.known.contains("l") {
+        self.check_outputs(&stmts)?;
+        Ok(stmts)
+    }
+
+    /// A channel under another name, or a formula that goes on after l and r, used to give
+    /// a sound that was not the one written.
+    fn check_outputs(&self, stmts: &[Stmt]) -> Result<(), String> {
+        let has = |name: &str| self.known.contains(name);
+        if (has("L") && !has("l")) || (has("R") && !has("r") && has("l")) {
             return Err("Write the output channels in lower case: l and r.".into());
         }
-        Ok(stmts)
+        if !has("l") && (has("left") || has("right")) {
+            return Err("The output channels are called l and r, not left and right.".into());
+        }
+        if has("r") && !has("l") {
+            return Err("The formula gives r but not l. Set both: l = ...; r = ...".into());
+        }
+        let last = stmts.last().and_then(|s| s.target);
+        if has("l") && !matches!(last, Some(SLOT_L | SLOT_R)) {
+            return Err("l and r are the output channels, so they go last: end with l = ...; r = ... and use other names for lengths or radii.".into());
+        }
+        if stmts[..stmts.len() - 1].iter().any(|s| s.target.is_none()) {
+            return Err("A line of the formula computes a value and keeps it nowhere. Give it a name, or join it to the line before.".into());
+        }
+        Ok(())
     }
 
     fn parse_ternary(&mut self) -> Result<Expr, String> {
@@ -294,6 +342,7 @@ impl Parser {
 
     fn parse_cmp(&mut self) -> Result<Expr, String> {
         let mut node = self.parse_add()?;
+        let mut compared = false;
         while let Tok::Op(s) = self.peek(0).clone() {
             let op = match s.as_str() {
                 "<" => BinOp::Lt,
@@ -302,6 +351,10 @@ impl Parser {
                 ">=" => BinOp::Ge,
                 _ => break,
             };
+            if compared {
+                return Err("Two comparisons in a row, like 1 < t < 2, are not read as a range. Multiply them: (1 < t) * (t < 2).".into());
+            }
+            compared = true;
             self.eat();
             let rhs = self.parse_add()?;
             node = Expr::Bin(op, Box::new(node), Box::new(rhs));
@@ -399,6 +452,10 @@ impl Parser {
                     self.expect_op(")")?;
                     return build_call(&low, args);
                 }
+                // A name that was given a value is that value: `e = exp(-3 * t)` used to be 2.718.
+                if self.known.contains(&name) {
+                    return Ok(Expr::Var(self.read(&name)?));
+                }
                 match low.as_str() {
                     "pi" => Ok(Expr::Num(std::f64::consts::PI)),
                     "tau" => Ok(Expr::Num(std::f64::consts::TAU)),
@@ -406,7 +463,7 @@ impl Parser {
                     _ => Ok(Expr::Var(self.read(&name)?)),
                 }
             }
-            other => Err(format!("Unexpected token {other:?} in audio DSL.")),
+            other => Err(format!("Unexpected {} in audio DSL.", other.text())),
         })();
         self.depth -= 1;
         res
@@ -508,22 +565,35 @@ fn fbm_noise(mut x: f64, mut y: f64) -> f64 {
     sum
 }
 
+/// What a formula did that has no result: a 0 was used in its place.
+pub const ODD_DIVISION: u8 = 1;
+pub const ODD_ROOT: u8 = 2;
+pub const ODD_LOG: u8 = 4;
+pub const ODD_SIZE: u8 = 8;
+
 #[inline]
-fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
+fn eval_expr(expr: &Expr, env: &[f64], odd: &mut u8) -> f64 {
     let v = match expr {
         Expr::Num(n) => *n,
         Expr::Var(s) => env[*s],
         Expr::Un(op, a) => {
-            let x = eval_expr(a, env);
+            let x = eval_expr(a, env, odd);
             match op {
                 UnOp::Neg => -x,
                 UnOp::Sin => x.sin(),
                 UnOp::Cos => x.cos(),
                 UnOp::Tan => x.tan().clamp(-100.0, 100.0),
                 UnOp::Exp => x.clamp(-60.0, 60.0).exp(),
-                UnOp::Log => x.max(1e-12).ln(),
+                UnOp::Log => {
+                    *odd |= if x <= 0.0 { ODD_LOG } else { 0 };
+                    x.max(1e-12).ln()
+                }
                 UnOp::Abs => x.abs(),
-                UnOp::Sqrt => x.max(0.0).sqrt(),
+                UnOp::Sqrt => {
+                    // A hair below 0 is rounding.
+                    *odd |= if x < -1e-9 { ODD_ROOT } else { 0 };
+                    x.max(0.0).sqrt()
+                }
                 UnOp::Floor => x.floor(),
                 UnOp::Fract => x - x.floor(),
                 UnOp::Sign => if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 },
@@ -531,15 +601,15 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
             }
         }
         Expr::Bin(op, a, b) => {
-            let x = eval_expr(a, env);
-            let y = eval_expr(b, env);
+            let x = eval_expr(a, env, odd);
+            let y = eval_expr(b, env, odd);
             match op {
                 BinOp::Add => x + y,
                 BinOp::Sub => x - y,
                 BinOp::Mul => x * y,
-                BinOp::Div => if y.abs() < 1e-12 { 0.0 } else { x / y },
+                BinOp::Div => if y == 0.0 { *odd |= ODD_DIVISION; 0.0 } else { x / y },
                 BinOp::Pow => x.powf(y),
-                BinOp::Mod => if y.abs() < 1e-12 { 0.0 } else { x.rem_euclid(y) },
+                BinOp::Mod => if y == 0.0 { *odd |= ODD_DIVISION; 0.0 } else if y > 0.0 { x.rem_euclid(y) } else { -(-x).rem_euclid(-y) },
                 BinOp::Min => x.min(y),
                 BinOp::Max => x.max(y),
                 BinOp::Hypot => x.hypot(y),
@@ -554,9 +624,9 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
             }
         }
         Expr::Ter(op, a, b, c) => {
-            let x = eval_expr(a, env);
-            let y = eval_expr(b, env);
-            let z = eval_expr(c, env);
+            let x = eval_expr(a, env, odd);
+            let y = eval_expr(b, env, odd);
+            let z = eval_expr(c, env, odd);
             match op {
                 TerOp::Clamp => x.clamp(y.min(z), y.max(z)),
                 TerOp::Mix => x + (y - x) * z,
@@ -571,14 +641,54 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
             }
         }
         Expr::Cond(c, a, b) => {
-            if eval_expr(c, env) > 0.0 {
-                eval_expr(a, env)
+            if eval_expr(c, env, odd) > 0.0 {
+                eval_expr(a, env, odd)
             } else {
-                eval_expr(b, env)
+                eval_expr(b, env, odd)
             }
         }
     };
-    if v.is_finite() { v } else { 0.0 }
+    if v.is_finite() {
+        v
+    } else {
+        *odd |= ODD_SIZE;
+        0.0
+    }
+}
+
+impl Expr {
+    /// Work for one sample, in units of about one operation.
+    fn cost(&self) -> f64 {
+        match self {
+            Expr::Num(_) | Expr::Var(_) => 1.0,
+            Expr::Un(_, a) => 2.0 + a.cost(),
+            Expr::Bin(op, a, b) => a.cost() + b.cost() + match op {
+                BinOp::Fbm => 40.0,
+                BinOp::Noise => 10.0,
+                _ => 1.0,
+            },
+            Expr::Ter(_, a, b, c) | Expr::Cond(a, b, c) => 1.0 + a.cost() + b.cost() + c.cost(),
+        }
+    }
+
+    fn has_noise(&self) -> bool {
+        match self {
+            Expr::Num(_) | Expr::Var(_) => false,
+            Expr::Un(_, a) => a.has_noise(),
+            Expr::Bin(op, a, b) => matches!(op, BinOp::Fbm | BinOp::Noise) || a.has_noise() || b.has_noise(),
+            Expr::Ter(_, a, b, c) | Expr::Cond(a, b, c) => a.has_noise() || b.has_noise() || c.has_noise(),
+        }
+    }
+}
+
+impl CompiledAudioDsl {
+    pub fn cost(&self) -> f64 {
+        self.stmts.iter().map(|s| s.expr.cost()).sum()
+    }
+
+    pub fn has_noise(&self) -> bool {
+        self.stmts.iter().any(|s| s.expr.has_noise())
+    }
 }
 
 pub fn compile_audio_dsl(src: &str) -> Result<CompiledAudioDsl, String> {
@@ -595,20 +705,25 @@ pub fn compile_audio_dsl(src: &str) -> Result<CompiledAudioDsl, String> {
 /// Loudest value a formula may give before it is cut.
 pub const FORMULA_LIMIT: f64 = 2.0;
 
-/// Left and right, not yet limited to `FORMULA_LIMIT`.
-pub fn eval_audio_sample(compiled: &CompiledAudioDsl, env: &mut [f64]) -> (f64, f64) {
+/// Left and right at time `t`, not yet limited to `FORMULA_LIMIT`, and the `ODD_` marks.
+/// Nothing is kept from another call: a formula may also reuse the names `t`, `dur` and `sr`.
+pub fn eval_audio_sample(compiled: &CompiledAudioDsl, env: &mut [f64], t: f64, dur: f64, sr: f64) -> (f64, f64, u8) {
+    env[SLOT_T] = t;
+    env[SLOT_DUR] = dur;
+    env[SLOT_SR] = sr;
     env[SLOT_L] = f64::NAN;
     env[SLOT_R] = f64::NAN;
+    let mut odd = 0;
     let mut last = 0.0;
     for st in &compiled.stmts {
-        last = eval_expr(&st.expr, env);
+        last = eval_expr(&st.expr, env, &mut odd);
         if let Some(slot) = st.target {
             env[slot] = last;
         }
     }
     let l = if env[SLOT_L].is_finite() { env[SLOT_L] } else { last };
     let r = if env[SLOT_R].is_finite() { env[SLOT_R] } else { l };
-    (l, r)
+    (l, r, odd)
 }
 
 #[cfg(test)]
@@ -619,8 +734,9 @@ mod tests {
     fn test_audio_dsl_sine_and_stereo_channels() {
         let c = compile_audio_dsl("s = sin(tau * 440 * t); l = 0.8 * s; r = 0.4 * s; r *= 0.5").unwrap();
         let mut env = vec![0.0; c.slot_count];
-        env[SLOT_T] = 1.0 / (4.0 * 440.0); // quarter cycle -> sin = 1.0
-        let (l, r) = eval_audio_sample(&c, &mut env);
+        // quarter cycle -> sin = 1.0
+        let (l, r, odd) = eval_audio_sample(&c, &mut env, 1.0 / (4.0 * 440.0), 1.0, 44_100.0);
+        assert_eq!(odd, 0);
         assert!((l - 0.8).abs() < 1e-9);
         assert!((r - 0.2).abs() < 1e-9);
     }

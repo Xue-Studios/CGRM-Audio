@@ -1,6 +1,6 @@
 //! Pure-Rust deterministic dual-panel audio visualizer (`1600×900` PNG):
 //! - Top Panel: Stereo Time-Domain Waveform Oscilloscope (Left cyan / Right amber)
-//! - Bottom Panel: STFT Radix-2 FFT Spectrogram (Inferno scientific colormap, 0..4400 Hz)
+//! - Bottom Panel: STFT Radix-2 FFT Spectrogram (Inferno scientific colormap, 0..4400 Hz or as far up as the sound reaches)
 //! - Header & Axis Telemetry: Crisp embedded 5×7 scientific bitmap font (zero external font deps)
 
 use std::io::BufWriter;
@@ -251,50 +251,43 @@ pub fn render_audio_viz_png(
     }
 
     // =========================================================================
-    // BOTTOM PANEL: STFT SPECTROGRAM (y = 420 .. 836, 0 .. 4400 Hz)
+    // BOTTOM PANEL: STFT SPECTROGRAM (y = 420 .. 836)
     // =========================================================================
     let sp_y0 = 420i32;
     let sp_y1 = 836i32;
     let sp_h = (sp_y1 - sp_y0) as usize;
-    let max_freq_hz = 4400.0_f64;
-
-    fill_rect(&mut img, plot_x0, sp_y0, plot_x1, sp_y1, [11, 15, 22]);
-    draw_text(&mut img, plot_x0, sp_y0 - 20, "STFT SPECTROGRAM (RADIX-2 FFT, 0 - 4400 HZ)", 2, [203, 213, 225]);
-
     let fft_len = 2048usize;
-    let max_bin = ((max_freq_hz * fft_len as f64) / sr as f64).ceil() as usize;
-    let max_bin = max_bin.min(fft_len / 2);
+    let bin_hz = sr as f64 / fft_len as f64;
 
     // Compute STFT columns (stride every 2px for crisp speed + bilinear horizontal fill)
     let stft_cols = plot_w / 2;
     let mut mag_grid: Vec<Vec<f64>> = Vec::with_capacity(stft_cols);
-    let mut mono_win = vec![0.0_f64; fft_len];
-    let mut max_mag = 1e-6_f64;
-
+    let half = fft_len / 2;
     for c in 0..stft_cols {
-        let center = if stft_cols > 1 {
-            (c * n) / (stft_cols - 1)
-        } else {
-            0
+        let center = if stft_cols > 1 { (c * n) / (stft_cols - 1) } else { 0 };
+        let window = |x: &[f64]| -> Vec<f64> {
+            (0..fft_len).map(|i| x.get((center + i).saturating_sub(half)).copied().unwrap_or(0.0)).collect()
         };
-        let half = fft_len / 2;
-        for i in 0..fft_len {
-            let idx = (center + i).saturating_sub(half);
-            if idx < n {
-                mono_win[i] = 0.5 * (left[idx] + right[idx]);
-            } else {
-                mono_win[i] = 0.0;
-            }
-        }
-        let mags = hann_fft_magnitudes(&mono_win);
-        let slice = mags[..=max_bin].to_vec();
-        for &m in &slice {
-            if m > max_mag {
-                max_mag = m;
-            }
-        }
-        mag_grid.push(slice);
+        // Left and right add their power: added as waves, opposite phases drew silence.
+        let (l, r) = (hann_fft_magnitudes(&window(left)), hann_fft_magnitudes(&window(right)));
+        mag_grid.push(l.iter().zip(&r).map(|(a, b)| (0.5 * (a * a + b * b)).sqrt()).collect());
     }
+
+    // The picture reaches as high as the sound does. Fixed at 4400 Hz, it left out a
+    // 9 kHz tone that was the loudest thing in the file.
+    let power = |from_hz: f64| -> f64 {
+        let first = (from_hz / bin_hz).ceil() as usize;
+        mag_grid.iter().flat_map(|m| m.iter().skip(first)).map(|v| v * v).sum()
+    };
+    let total = power(0.0);
+    let nyquist = 0.5 * sr as f64;
+    let highest = diag.top_peaks_hz.iter().copied().fold(0.0, f64::max);
+    let max_freq_hz = [4400.0, 8800.0].into_iter().find(|f| highest < 0.97 * f && power(*f) <= 0.01 * total).unwrap_or(nyquist);
+    let max_bin = ((max_freq_hz / bin_hz).ceil() as usize).min(fft_len / 2);
+    let max_mag = mag_grid.iter().flat_map(|m| &m[..=max_bin]).fold(1e-6_f64, |a, m| a.max(*m));
+
+    fill_rect(&mut img, plot_x0, sp_y0, plot_x1, sp_y1, [11, 15, 22]);
+    draw_text(&mut img, plot_x0, sp_y0 - 20, &format!("STFT SPECTROGRAM (RADIX-2 FFT, 0 - {max_freq_hz:.0} HZ)"), 2, [203, 213, 225]);
 
     let db_floor = -72.0_f64;
     for col in 0..plot_w {
@@ -304,7 +297,7 @@ pub fn render_audio_viz_png(
         for row in 0..sp_h {
             let gy = sp_y1 - 1 - row as i32;
             // Fractional bin mapping across 0..max_freq_hz
-            let f_bin = (row as f64 / (sp_h - 1).max(1) as f64) * max_bin as f64;
+            let f_bin = (row as f64 / (sp_h - 1).max(1) as f64) * max_freq_hz / bin_hz;
             let b0 = (f_bin.floor() as usize).min(max_bin);
             let b1 = (b0 + 1).min(max_bin);
             let frac = f_bin - b0 as f64;
@@ -321,7 +314,8 @@ pub fn render_audio_viz_png(
     }
 
     // Spectrogram horizontal frequency ticks & subtle gridlines
-    for freq in [500, 1000, 1500, 2000, 2500, 3000, 3500, 4000] {
+    let step = if max_freq_hz <= 4400.0 { 500 } else if max_freq_hz <= 11_025.0 { 1000 } else { 2500 };
+    for freq in (step..max_freq_hz as i32).step_by(step as usize) {
         let frac = freq as f64 / max_freq_hz;
         let gy = sp_y1 - 1 - (frac * (sp_h - 1) as f64).round() as i32;
         for x in (plot_x0 + 1)..plot_x1 {
@@ -341,7 +335,7 @@ pub fn render_audio_viz_png(
     for row in 0..sp_h {
         let gy = sp_y1 - 1 - row as i32;
         let t = row as f64 / (sp_h - 1).max(1) as f64;
-        let rgb = inferno_rgb(t);
+        let rgb = inferno_rgb(t.powf(0.85));
         for x in cb_x0..cb_x1 {
             set_px(&mut img, x, gy, rgb);
         }
@@ -354,8 +348,8 @@ pub fn render_audio_viz_png(
     for t_step in 0..=8 {
         let gx = plot_x0 + (t_step * (plot_w as i32)) / 8;
         let t_sec = diag.duration_s * (t_step as f64 / 8.0);
-        let lbl = format!("{t_sec:.1}S");
-        let x_off = if t_step == 8 { -52 } else if t_step == 0 { 0 } else { -24 };
+        let lbl = if diag.duration_s < 8.0 { format!("{t_sec:.2}S") } else { format!("{t_sec:.1}S") };
+        let x_off = if t_step == 8 { -60 } else if t_step == 0 { 0 } else { -24 };
         draw_text(&mut img, gx + x_off, sp_y1 + 14, &lbl, 2, [148, 163, 184]);
     }
     draw_text(&mut img, (plot_x0 + plot_x1) / 2 - 54, sp_y1 + 38, "TIME (SECONDS)", 2, [203, 213, 225]);

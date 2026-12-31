@@ -51,13 +51,14 @@ Engines:
 - "subtractive": saw|square|tri|sine + polyBLEP + SVF filter + stereo unison (`detune_cents`) -> orchestral strings, brass, pads, bass.
 - "fm": 2-op FM (`fm_ratio`, `fm_index`, `fm_decay`) -> electric piano, bells, marimba, harp.
 - "karplus": physical plucked string (`cutoff_hz`, `damping` 0.97..0.999) -> acoustic harp, guitar, pizzicato.
-- "percussion": pattern tokens `kick`, `snare`, `hihat`, `clap`, `timpani`.
+- "percussion": pattern tokens `kick`, `snare`, `hihat`, `clap`, `tom`, `timpani`. Drums go only here, notes only in the other engines.
 - "math": MUST include `"math_code"` string computing stereo `l` and `r` from `t`, `dur`, `sr`, `pi`, `tau`, `sin`, `cos`, `exp`, `sqrt`, `hypot`, `max`, `min`, `step`, `clamp`, `mix`, `smoothstep`, `noise(x,y)`, `fbm(x,y)`. Set `"duration_s"` when using math tracks.
-Pattern tokens: `NOTE:BEATS@VEL` (`D4:1`, chords use COMMAS ONLY `[C3,Eb3,G3]:4@0.65`, rest `~:0.5`, Hz `440Hz:2`).
+Pattern tokens: `NOTE:BEATS@VEL` (`D4:1`, chords use COMMAS ONLY `[C3,Eb3,G3]:4@0.65`, rest `~:0.5`, Hz `440Hz:2`). BEATS and VEL go after the bracket of a chord; VEL is 0 to 1. `gain` 0 to 2, `pan` -1 to 1, `reverb` 0 to 0.65, `sustain` 0 to 1, times in seconds.
 STRICT RULES:
 1. Inside `"pattern"`, NEVER write prose descriptions (like "arpeggio" or "melody"). Write ONLY concrete note/chord/rest tokens (`[C3,Eb3,G3]:4@0.65`).
 2. Inside `"math_code"`, audible tones MUST multiply the envelope by an oscillator (e.g. `sin(tau * 440 * t)`). For stereo panning, ALWAYS MULTIPLY `l = s * pan_l; r = s * pan_r` (NEVER add pan to `s`, which creates DC offset!). For a source passing at speed `v` and distance `d`, use the time the sound left it: `ts = t - t_pass; te = (c*c*ts - sqrt(c*c*v*v*ts*ts + (c*c - v*v)*d*d)) / (c*c - v*v); x = v*te; phi = tau * f0 * te`.
-3. Every variable needs a value before it is used, and names are case-sensitive. Nothing is kept from one sample to the next: write phases from `t`, never `phi += ...`."#;
+3. Every variable needs a value before it is used, and names are case-sensitive. Nothing is kept from one sample to the next: write phases from `t`, never `phi += ...`. Write every product with `*`, end with `l = ...; r = ...`, and join ranges as `(1 < t) * (t < 2)`. `//` starts a comment.
+4. After rendering, read `warnings`: it says what was changed, cut or could not be computed."#;
 
 pub fn list_presets() -> &'static [&'static str] {
     &["symphony", "doppler", "beats_harmonics", "rain_harp"]
@@ -73,7 +74,7 @@ pub fn preset_spec(name: &str) -> Result<AudioSpec, String> {
             sample_rate: 44_100,
             duration_s: None,
             tuning_a4: 440.0,
-            reverb: 0.36,
+            reverb: Some(0.36),
             tracks: vec![
                 // Track 1: Deep Bowed Cello / Contrabass foundation (enters beat 0)
                 TrackSpec {
@@ -185,7 +186,7 @@ pub fn preset_spec(name: &str) -> Result<AudioSpec, String> {
             sample_rate: 44_100,
             duration_s: Some(6.0),
             tuning_a4: 440.0,
-            reverb: 0.05,
+            reverb: Some(0.05),
             tracks: vec![TrackSpec {
                 name: "doppler_source".into(),
                 synth: SynthParams { engine: "math".into(), ..Default::default() },
@@ -224,7 +225,7 @@ pub fn preset_spec(name: &str) -> Result<AudioSpec, String> {
             sample_rate: 44_100,
             duration_s: Some(8.0),
             tuning_a4: 440.0,
-            reverb: 0.08,
+            reverb: Some(0.08),
             tracks: vec![TrackSpec {
                 name: "wave_physics".into(),
                 synth: SynthParams { engine: "math".into(), ..Default::default() },
@@ -261,7 +262,7 @@ pub fn preset_spec(name: &str) -> Result<AudioSpec, String> {
             sample_rate: 44_100,
             duration_s: Some(11.5),
             tuning_a4: 440.0,
-            reverb: 0.42,
+            reverb: Some(0.42),
             tracks: vec![
                 // Track 1: Deterministic procedural fbm stereo rain ambience
                 TrackSpec {

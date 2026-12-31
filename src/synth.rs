@@ -44,7 +44,7 @@ impl Adsr {
     pub fn sample(&self, t: f64, note_dur: f64) -> f64 {
         let a = self.attack.max(0.001);
         let d = self.decay.max(0.001);
-        let s = self.sustain.clamp(0.0, 1.0);
+        let s = self.sustain;
         let r = self.release.max(0.005);
         if t < 0.0 {
             return 0.0;
@@ -101,10 +101,10 @@ pub struct SynthParams {
     pub engine: String,
     #[serde(default)]
     pub adsr: Adsr,
-    /// FM modulator-to-carrier frequency ratio (e.g. 1.0, 2.0, 3.5)
+    /// FM modulator-to-carrier frequency ratio (0.1 to 20)
     #[serde(default = "def_fm_ratio")]
     pub fm_ratio: f64,
-    /// FM modulation index (brightness)
+    /// FM modulation index, or brightness (0 to 20)
     #[serde(default = "def_fm_index")]
     pub fm_index: f64,
     /// FM index exponential decay rate (1/s)
@@ -116,13 +116,13 @@ pub struct SynthParams {
     /// Filter cutoff Hz for subtractive/karplus brightness
     #[serde(default = "def_cutoff")]
     pub cutoff_hz: f64,
-    /// Filter resonance Q (0.5..8.0)
+    /// Filter resonance Q (0.5 to 8)
     #[serde(default = "def_q")]
     pub resonance: f64,
-    /// Stereo unison detune in cents (great for symphonic strings & pads)
+    /// Stereo unison detune in cents (0 to 100; great for symphonic strings & pads)
     #[serde(default)]
     pub detune_cents: f64,
-    /// Karplus-Strong damping factor (0.97..0.999)
+    /// Karplus-Strong damping factor (0.9 to 0.9999; 0.97 to 0.999 sounds like a string)
     #[serde(default = "def_damping")]
     pub damping: f64,
 }
@@ -134,6 +134,46 @@ fn def_wave() -> String { "saw".into() }
 fn def_cutoff() -> f64 { 2400.0 }
 fn def_q() -> f64 { 0.9 }
 fn def_damping() -> f64 { 0.9955 }
+
+impl SynthParams {
+    /// Out of range is an error: these values used to be moved to the nearest one that
+    /// works, and the report did not say so.
+    pub fn check(&self) -> Result<(), String> {
+        let ranges = [
+            ("adsr.attack", self.adsr.attack, 0.0, 20.0, " (seconds)"),
+            ("adsr.decay", self.adsr.decay, 0.0, 20.0, " (seconds)"),
+            ("adsr.sustain", self.adsr.sustain, 0.0, 1.0, " (a level, 1 = full)"),
+            ("adsr.release", self.adsr.release, 0.0, 20.0, " (seconds)"),
+            ("fm_ratio", self.fm_ratio, 0.1, 20.0, ""),
+            ("fm_index", self.fm_index, 0.0, 20.0, ""),
+            ("fm_decay", self.fm_decay, 0.0, 100.0, " (1/s)"),
+            ("cutoff_hz", self.cutoff_hz, 20.0, 96_000.0, ""),
+            ("resonance", self.resonance, 0.5, 8.0, ""),
+            ("detune_cents", self.detune_cents, 0.0, 100.0, ""),
+            ("damping", self.damping, 0.9, 0.9999, ""),
+        ];
+        match ranges.iter().find(|(_, v, lo, hi, _)| !(*lo..=*hi).contains(v)) {
+            Some((name, v, lo, hi, unit)) => Err(format!("{name} is {v}. It must be between {lo} and {hi}{unit}.")),
+            None => Ok(()),
+        }
+    }
+
+    /// Settings that were given and that this engine does not read.
+    pub fn unused(&self) -> Vec<&'static str> {
+        let d = Self::default();
+        let engine = self.engine.to_ascii_lowercase();
+        let changed = [
+            ("waveform", self.waveform != d.waveform, "subtractive"),
+            ("resonance", self.resonance != d.resonance, "subtractive"),
+            ("detune_cents", self.detune_cents != d.detune_cents, "subtractive"),
+            ("fm_ratio", self.fm_ratio != d.fm_ratio, "fm"),
+            ("fm_index", self.fm_index != d.fm_index, "fm"),
+            ("fm_decay", self.fm_decay != d.fm_decay, "fm"),
+            ("damping", self.damping != d.damping, "karplus"),
+        ];
+        changed.iter().filter(|(_, given, of)| *given && *of != engine).map(|(name, ..)| *name).collect()
+    }
+}
 
 impl Default for SynthParams {
     fn default() -> Self {
@@ -197,7 +237,7 @@ pub fn render_note_into(
     out_l: &mut [f64],
     out_r: &mut [f64],
 ) {
-    let sec_per_beat = 60.0 / bpm.max(20.0);
+    let sec_per_beat = 60.0 / bpm;
     let start_s = ev.start_beat * sec_per_beat;
     let dur_s = ev.duration_beats * sec_per_beat;
     let start_idx = (start_s * sr as f64).round() as usize;
@@ -206,7 +246,7 @@ pub fn render_note_into(
     }
 
     // Equal-power stereo panning (-1 = left, 0 = center, +1 = right)
-    let p = (pan.clamp(-1.0, 1.0) + 1.0) * 0.25 * std::f64::consts::PI;
+    let p = (pan + 1.0) * 0.25 * std::f64::consts::PI;
     let g_l = gain * ev.velocity * p.cos();
     let g_r = gain * ev.velocity * p.sin();
 
@@ -235,9 +275,9 @@ fn render_fm(
     let total_s = dur_s + params.adsr.release.max(0.02);
     let n = ((total_s * sr as f64).ceil() as usize).min(out_l.len() - start_idx);
     let sr_f = sr as f64;
-    let fm_f = freq * params.fm_ratio.clamp(0.25, 12.0);
-    let idx0 = params.fm_index.clamp(0.0, 12.0);
-    let dec = params.fm_decay.max(0.0);
+    let fm_f = freq * params.fm_ratio;
+    let idx0 = params.fm_index;
+    let dec = params.fm_decay;
 
     for i in 0..n {
         let t = i as f64 / sr_f;
@@ -288,7 +328,7 @@ fn render_karplus(
         *slot -= mean;
     }
 
-    let damp = params.damping.clamp(0.95, 0.9992);
+    let damp = params.damping;
     let total_s = dur_s + params.adsr.release.max(0.35);
     let n = ((total_s * sr_f).ceil() as usize).min(out_l.len() - start_idx);
 
@@ -336,7 +376,7 @@ fn render_subtractive(
     let wave = params.waveform.to_ascii_lowercase();
 
     // 3-voice stereo unison when detune_cents > 0 (lush symphonic strings / pads)
-    let detune_ratio = 2.0_f64.powf(params.detune_cents.clamp(0.0, 35.0) / 1200.0);
+    let detune_ratio = 2.0_f64.powf(params.detune_cents / 1200.0);
     let f_mid = freq;
     let f_lo = freq / detune_ratio;
     let f_hi = freq * detune_ratio;
@@ -347,8 +387,8 @@ fn render_subtractive(
 
     // 2-pole State-Variable Lowpass Filter (per channel), in its implicit form: the
     // Chamberlin form it replaces blew up with bright settings (cutoff above sr/6).
-    let base_cut = params.cutoff_hz.clamp(120.0, sr_f * 0.42);
-    let q = params.resonance.clamp(0.55, 6.0);
+    let base_cut = params.cutoff_hz.min(sr_f * 0.42);
+    let q = params.resonance;
     let damp = 1.0 / q;
     let mut state_l = (0.0, 0.0);
     let mut state_r = (0.0, 0.0);
@@ -375,7 +415,7 @@ fn render_subtractive(
         p_hi = (p_hi + dt_h) % 1.0;
 
         // Gentle envelope modulation on cutoff for expressive brass/string swell
-        let cut = (base_cut * (0.45 + 0.55 * env)).clamp(100.0, sr_f * 0.42);
+        let cut = (base_cut * (0.45 + 0.55 * env)).min(sr_f * 0.42);
         let g = (std::f64::consts::PI * cut / sr_f).tan();
         let lp_l = svf_lowpass(&mut state_l, raw_l, g, damp);
         let lp_r = svf_lowpass(&mut state_r, raw_r, g, damp);
@@ -412,6 +452,7 @@ fn render_percussion(
     let dur_s = match kind {
         "timpani" => 1.45,
         "kick" => 0.45,
+        "tom" => 0.55,
         "snare" | "clap" => 0.28,
         "hihat" => 0.11,
         _ => 0.35,
@@ -429,6 +470,11 @@ fn render_percussion(
                 phase += TAU * f / sr_f;
                 let env = (-8.5 * t).exp() * (t / 0.002).min(1.0);
                 (phase.sin() * 1.15).tanh() * env
+            }
+            "tom" => {
+                let f = 95.0 + 60.0 * (-14.0 * t).exp();
+                phase += TAU * f / sr_f;
+                phase.sin() * (-7.5 * t).exp() * (t / 0.003).min(1.0)
             }
             "timpani" => {
                 // Symphonic kettledrum: pitched membrane fundamental + 1.5x & 1.98x circular modes
