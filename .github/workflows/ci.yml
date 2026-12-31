@@ -29,6 +29,7 @@ jobs:
       # Linux and Windows can be compared: each one brings its own sin and exp.
       - name: Render every preset twice
         run: |
+          mkdir -p renders
           for p in $(./target/release/cgrm-audio list-presets); do
             for n in 1 2; do
               ./target/release/cgrm-audio preset "$p" --wav "renders/$p-$n.wav" --png "renders/$p.png" > "renders/$p-$n.json"
