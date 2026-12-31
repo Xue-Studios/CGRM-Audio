@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::math_dsl::{compile_audio_dsl, eval_audio_sample, CompiledAudioDsl, FORMULA_LIMIT, ODD_DIVISION, ODD_LOG, ODD_ROOT, ODD_SIZE};
-use crate::score::parse_pattern;
+use crate::score::{chord_without_brackets, parse_pattern};
 use crate::synth::{render_note_into, SynthParams};
 
 const MAX_DURATION_S: f64 = 60.0;
@@ -530,6 +530,10 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| format!("Track '{}' has empty pattern.", tr.name))?;
             let (events, end_beat) = parse_pattern(pat, tr.start_beat, tr.repeat, tuning_a4).map_err(named)?;
+            if let Some(notes) = chord_without_brackets(pat) {
+                let (pitches, suffix) = notes.split_at(notes.find([':', '@']).unwrap_or(notes.len()));
+                warnings.push(named(format!("'{notes}' was played as one note after the other. For a chord write [{pitches}]{suffix}. For a melody give each note its beats.")));
+            }
             for ev in &events {
                 match (&ev.drum_kind, eng == "percussion") {
                     (Some(drum), false) => return Err(named(format!("'{drum}' is a drum and '{eng}' plays notes. Put the drums in a track with engine 'percussion'."))),
