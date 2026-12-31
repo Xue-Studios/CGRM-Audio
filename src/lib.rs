@@ -55,8 +55,8 @@ Engines:
 - "math": MUST include `"math_code"` string computing stereo `l` and `r` from `t`, `dur`, `sr`, `pi`, `tau`, `sin`, `cos`, `exp`, `sqrt`, `hypot`, `max`, `min`, `step`, `clamp`, `mix`, `smoothstep`, `noise(x,y)`, `fbm(x,y)`. Set `"duration_s"` when using math tracks.
 Pattern tokens: `NOTE:BEATS@VEL` (`D4:1`, chords use COMMAS ONLY `[C3,Eb3,G3]:4@0.65`, rest `~:0.5`, Hz `440Hz:2`).
 STRICT RULES:
-1. Inside `"pattern"`, NEVER write prose descriptions (like "arpeggio" or "melody"). Write ONLY concrete space-separated note/chord/rest tokens, and inside `[...]` chords separate notes ONLY with commas `,` (never `:`).
-2. Inside `"math_code"`, audible tones MUST multiply the envelope by an oscillator such as `sin(tau * 900 * t)`. If computing stereo `l` and `r` manually inside `math_code`, set `"pan": 0.0`."#;
+1. Inside `"pattern"`, NEVER write prose descriptions (like "arpeggio" or "melody"). Write ONLY concrete note/chord/rest tokens (`[C3,Eb3,G3]:4@0.65`).
+2. Inside `"math_code"`, audible tones MUST multiply the envelope by an oscillator (e.g. `sin(tau * 440 * t)`). For stereo panning, ALWAYS MULTIPLY `l = s * pan_l; r = s * pan_r` (NEVER add pan to `s`, which creates DC offset!). For Doppler physics, integrate exact retarded phase `phi = tau * f0 * (t - dist / c)`."#;
 
 pub fn list_presets() -> &'static [&'static str] {
     &["symphony", "doppler", "beats_harmonics", "rain_harp"]

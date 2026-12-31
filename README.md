@@ -6,7 +6,8 @@
 
 1. **Bit-exact stereo 16-bit PCM `.wav`** (`SHA-256` verified across runs and platforms).
 2. **Dual-panel `1600×900` scientific `.png`** (Stereo Time-Domain Oscilloscope + Radix-2 FFT STFT Spectrogram).
-3. **Acoustic Diagnostics JSON** (`duration_s`, `peak_db`, `rms_db`, `dominant_freq_hz`, `silence_pct`, `clipped_samples`, `stereo_corr`, `sha256`, `render_ms`) acting as deterministic "ears" for text-only LLMs.
+3. **Acoustic Diagnostics JSON + `CGRM-Sci` SI Handoff** (`duration_s`, `peak_db`, `rms_db`, `dc_offset_l/r`, `dc_offset_warning`, `dominant_freq_hz`, `top_peaks_hz`, `spectral_centroid_hz`, `silence_pct`, `clipped_samples`, `stereo_corr`, `sha256`, `sci_handoff` with `Hz`, `m` wavelength in air, `dB`, `s`) acting as deterministic "ears" for text-only LLMs.
+4. **v0.2.0 Spectral Purity & Resilient Parser:** Linear headroom normalization up to `4.0×` peak (eliminating phantom `tanh` odd harmonics in pure physics sine waves), soft-knee safety limiting for math singularities, bracket-aware chord tokenizer (`[C4, E4, G4]:2`, `[C4:2,E4:2]`, `[D2:2][F2:2]`), and automatic DC-offset detection.
 
 ---
 

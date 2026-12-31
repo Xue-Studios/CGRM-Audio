@@ -1,6 +1,7 @@
 //! Deterministic stereo float64 audio mixing engine, Schroeder reverb,
 //! canonical 16-bit PCM WAV encoder, SHA-256 verification, and radix-2 FFT diagnostics.
 
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 use std::time::Instant;
 
@@ -71,6 +72,12 @@ fn def_repeat() -> usize { 1 }
 fn def_gain() -> f64 { 0.65 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioSciQuantity {
+    pub value: f64,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioDiagnostics {
     pub title: String,
     pub duration_s: f64,
@@ -80,12 +87,18 @@ pub struct AudioDiagnostics {
     pub peak_linear: f64,
     pub peak_db: f64,
     pub rms_db: f64,
+    pub dc_offset_l: f64,
+    pub dc_offset_r: f64,
+    pub dc_offset_warning: bool,
     pub dominant_freq_hz: f64,
+    pub top_peaks_hz: Vec<f64>,
+    pub spectral_centroid_hz: f64,
     pub silence_pct: f64,
     pub clipped_samples: usize,
     pub stereo_corr: f64,
     pub sha256: String,
     pub render_ms: f64,
+    pub sci_handoff: BTreeMap<String, AudioSciQuantity>,
 }
 
 #[derive(Debug, Clone)]
@@ -278,14 +291,14 @@ fn encode_wav_16bit(left: &[f64], right: &[f64], sr: u32) -> (Vec<u8>, String, u
     (wav, sha256, clipped)
 }
 
-fn estimate_dominant_freq(left: &[f64], right: &[f64], sr: u32) -> f64 {
+/// Estimate dominant frequency, top 5 spectral peaks (parabolic sub-bin Hz), and spectral centroid.
+fn analyze_spectrum(left: &[f64], right: &[f64], sr: u32) -> (f64, Vec<f64>, f64) {
     let n = left.len();
-    let fft_len = 4096usize;
+    let fft_len = 16384usize.min(n.next_power_of_two() / 2).max(256);
     if n < fft_len {
-        return 0.0;
+        return (0.0, Vec::new(), 0.0);
     }
-    // Average STFT power across up to 32 evenly spaced frames for robust musical & sweep analysis
-    let frames = 32usize.min((n - fft_len) / 512 + 1).max(1);
+    let frames = 8usize.min(n / fft_len).max(1);
     let step = if frames > 1 { (n - fft_len) / (frames - 1) } else { 0 };
     let mut acc = vec![0.0_f64; fft_len / 2 + 1];
     let mut mono = vec![0.0_f64; fft_len];
@@ -301,30 +314,55 @@ fn estimate_dominant_freq(left: &[f64], right: &[f64], sr: u32) -> f64 {
         }
     }
 
-    // Ignore DC & sub-25 Hz rumble
+    let bin_hz = sr as f64 / fft_len as f64;
     let min_bin = ((25.0 * fft_len as f64) / sr as f64).ceil() as usize;
-    let mut best_k = min_bin;
-    let mut best_v = 0.0_f64;
+
+    let mut num_c = 0.0_f64;
+    let mut den_c = 0.0_f64;
+    let mut peaks: Vec<(f64, usize)> = Vec::new();
     for k in min_bin..(acc.len() - 1) {
-        if acc[k] > best_v {
-            best_v = acc[k];
-            best_k = k;
+        let mag = acc[k].sqrt();
+        num_c += (k as f64 * bin_hz) * mag;
+        den_c += mag;
+        if acc[k] > 1e-10 && acc[k] >= acc[k - 1] && acc[k] >= acc[k + 1] {
+            peaks.push((acc[k], k));
         }
     }
-    if best_v <= 1e-12 {
-        return 0.0;
+    if peaks.is_empty() {
+        return (0.0, Vec::new(), 0.0);
     }
-    // Parabolic bin interpolation for sub-Hz precision
-    let y0 = acc[best_k.saturating_sub(1)].sqrt();
-    let y1 = acc[best_k].sqrt();
-    let y2 = acc[(best_k + 1).min(acc.len() - 1)].sqrt();
-    let denom = y0 - 2.0 * y1 + y2;
-    let delta = if denom.abs() > 1e-12 {
-        (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5)
-    } else {
-        0.0
+    peaks.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let max_power = peaks[0].0;
+
+    let interp_hz = |k: usize| -> f64 {
+        let y0 = acc[k.saturating_sub(1)].sqrt();
+        let y1 = acc[k].sqrt();
+        let y2 = acc[(k + 1).min(acc.len() - 1)].sqrt();
+        let denom = y0 - 2.0 * y1 + y2;
+        let delta = if denom.abs() > 1e-12 {
+            (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
+        (((k as f64 + delta) * bin_hz) * 100.0).round() / 100.0
     };
-    (best_k as f64 + delta) * (sr as f64 / fft_len as f64)
+
+    let dominant_hz = interp_hz(peaks[0].1);
+    let mut top_peaks_hz = Vec::new();
+    for &(pwr, k) in &peaks {
+        if pwr < max_power * 0.01 {
+            break;
+        }
+        let hz = interp_hz(k);
+        if top_peaks_hz.iter().all(|&prev: &f64| (prev - hz).abs() > bin_hz * 1.2) {
+            top_peaks_hz.push(hz);
+            if top_peaks_hz.len() >= 5 {
+                break;
+            }
+        }
+    }
+    let centroid = if den_c > 1e-12 { ((num_c / den_c) * 100.0).round() / 100.0 } else { 0.0 };
+    (dominant_hz, top_peaks_hz, centroid)
 }
 
 /// Render an `AudioSpec` deterministically into stereo `float64` PCM, WAV bytes, and diagnostics.
@@ -459,16 +497,36 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
     // Concert hall stereo reverb
     apply_schroeder_reverb(&mut mix_l, &mut mix_r, sr, spec.reverb);
 
-    // Gentle transparent normalization + soft tanh safety ceiling so PCM never hard-clips
+    // Spectrally pure headroom management:
+    // - Signals with peak <= 0.96 pass 100% UNTOUCHED (zero harmonic distortion!).
+    // - Normal hot mixes (0.96 < peak <= 4.0) use pure LINEAR normalization to 0.95 (0% phantom harmonics!).
+    // - Extreme spikes / math singularities (peak > 4.0) use a transparent soft-knee safety limiter
+    //   that stays 100% linear below 0.90 and smoothly tames only extreme peaks into [0.90..0.98].
     let raw_peak = mix_l
         .iter()
         .chain(mix_r.iter())
-        .fold(0.0_f64, |acc, &v| acc.max(v.abs()));
-    if raw_peak > 0.92 {
-        let scale = 0.90 / raw_peak;
+        .fold(0.0_f64, |acc, &v| if v.is_finite() { acc.max(v.abs()) } else { acc });
+    if raw_peak > 4.0 {
+        let soft_knee = |v: f64| -> f64 {
+            if !v.is_finite() {
+                return 0.0;
+            }
+            let a = v.abs();
+            if a <= 0.90 {
+                v
+            } else {
+                v.signum() * (0.90 + 0.08 * ((a - 0.90) / 0.08).tanh())
+            }
+        };
         for i in 0..num_samples {
-            mix_l[i] = (mix_l[i] * scale).tanh() * 0.96;
-            mix_r[i] = (mix_r[i] * scale).tanh() * 0.96;
+            mix_l[i] = soft_knee(mix_l[i]);
+            mix_r[i] = soft_knee(mix_r[i]);
+        }
+    } else if raw_peak > 0.96 {
+        let scale = 0.95 / raw_peak;
+        for i in 0..num_samples {
+            mix_l[i] *= scale;
+            mix_r[i] *= scale;
         }
     }
 
@@ -490,6 +548,8 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
     // Diagnostics computation
     let mut peak = 0.0_f64;
     let mut sum_sq = 0.0_f64;
+    let mut sum_l = 0.0_f64;
+    let mut sum_r = 0.0_f64;
     let mut silent = 0usize;
     let mut dot_lr = 0.0_f64;
     let mut sq_l = 0.0_f64;
@@ -499,6 +559,8 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
         let a = mix_l[i];
         let b = mix_r[i];
         peak = peak.max(a.abs()).max(b.abs());
+        sum_l += a;
+        sum_r += b;
         sum_sq += 0.5 * (a * a + b * b);
         if a.abs() < 1e-4 && b.abs() < 1e-4 {
             silent += 1;
@@ -508,19 +570,33 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
         sq_r += b * b;
     }
 
-    let rms = (sum_sq / num_samples.max(1) as f64).sqrt();
+    let n_f = num_samples.max(1) as f64;
+    let dc_offset_l = sum_l / n_f;
+    let dc_offset_r = sum_r / n_f;
+    let dc_offset_warning = dc_offset_l.abs().max(dc_offset_r.abs()) > 0.05;
+
+    let rms = (sum_sq / n_f).sqrt();
     let peak_db = if peak > 1e-12 { 20.0 * peak.log10() } else { -120.0 };
     let rms_db = if rms > 1e-12 { 20.0 * rms.log10() } else { -120.0 };
-    let silence_pct = (silent as f64 / num_samples.max(1) as f64) * 100.0;
+    let silence_pct = (silent as f64 / n_f) * 100.0;
     let stereo_corr = if sq_l > 1e-12 && sq_r > 1e-12 {
         (dot_lr / (sq_l.sqrt() * sq_r.sqrt())).clamp(-1.0, 1.0)
     } else {
         1.0
     };
-    let dominant_freq_hz = estimate_dominant_freq(&mix_l, &mix_r, sr);
+    let (dominant_freq_hz, top_peaks_hz, spectral_centroid_hz) = analyze_spectrum(&mix_l, &mix_r, sr);
 
     let (wav_bytes, sha256, clipped_samples) = encode_wav_16bit(&mix_l, &mix_r, sr);
     let render_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let mut sci_handoff = BTreeMap::new();
+    sci_handoff.insert("duration".into(), AudioSciQuantity { value: (total_dur_s * 1000.0).round() / 1000.0, unit: "s".into() });
+    sci_handoff.insert("rms_level".into(), AudioSciQuantity { value: (rms_db * 100.0).round() / 100.0, unit: "dB".into() });
+    if dominant_freq_hz > 1.0 {
+        sci_handoff.insert("dominant_frequency".into(), AudioSciQuantity { value: dominant_freq_hz, unit: "Hz".into() });
+        let lambda_air = 343.0 / dominant_freq_hz;
+        sci_handoff.insert("wavelength_air_20c".into(), AudioSciQuantity { value: (lambda_air * 10000.0).round() / 10000.0, unit: "m".into() });
+    }
 
     let diagnostics = AudioDiagnostics {
         title: spec.title.clone(),
@@ -531,12 +607,18 @@ pub fn render_audio(spec: &AudioSpec) -> Result<RenderedAudio, String> {
         peak_linear: (peak * 10000.0).round() / 10000.0,
         peak_db: (peak_db * 100.0).round() / 100.0,
         rms_db: (rms_db * 100.0).round() / 100.0,
-        dominant_freq_hz: (dominant_freq_hz * 100.0).round() / 100.0,
+        dc_offset_l: (dc_offset_l * 10000.0).round() / 10000.0,
+        dc_offset_r: (dc_offset_r * 10000.0).round() / 10000.0,
+        dc_offset_warning,
+        dominant_freq_hz,
+        top_peaks_hz,
+        spectral_centroid_hz,
         silence_pct: (silence_pct * 100.0).round() / 100.0,
         clipped_samples,
         stereo_corr: (stereo_corr * 10000.0).round() / 10000.0,
         sha256,
         render_ms: (render_ms * 100.0).round() / 100.0,
+        sci_handoff,
     };
 
     Ok(RenderedAudio {
@@ -668,5 +750,60 @@ mod tests {
         let late_r: f64 = out.right[3 * sr..].iter().map(|v| v * v).sum();
         assert!(early_l > early_r * 2.0, "Source should start on left channel");
         assert!(late_r > late_l * 2.0, "Source should finish on right channel");
+    }
+
+    #[test]
+    fn test_spectral_purity_no_phantom_harmonics_and_dc_warning() {
+        // Pure beating waves (440 + 445 Hz, peak 1.0) MUST normalize linearly with ZERO phantom harmonics above 600 Hz!
+        let beats = AudioSpec {
+            title: "Pure Beats".into(),
+            bpm: 120.0,
+            sample_rate: 44_100,
+            duration_s: Some(2.0),
+            tuning_a4: 440.0,
+            reverb: 0.0,
+            tracks: vec![TrackSpec {
+                name: "beats".into(),
+                synth: SynthParams { engine: "math".into(), ..Default::default() },
+                pattern: None,
+                math_code: Some("s = 0.5 * (sin(tau * 440 * t) + sin(tau * 445 * t)); l = s; r = s".into()),
+                start_beat: 0.0,
+                repeat: 1,
+                gain: 1.0,
+                pan: 0.0,
+            }],
+        };
+        let out = render_audio(&beats).unwrap();
+        assert!(!out.diagnostics.dc_offset_warning);
+        assert!(out.diagnostics.peak_linear > 0.90, "Linear normalization should preserve ~0.95 peak");
+        assert!(
+            out.diagnostics.top_peaks_hz.iter().all(|&f| f < 500.0),
+            "Phantom harmonics detected: {:?}",
+            out.diagnostics.top_peaks_hz
+        );
+        assert!(out.diagnostics.sci_handoff.contains_key("wavelength_air_20c"));
+
+        // Pure DC offset MUST flag dc_offset_warning!
+        let dc = AudioSpec {
+            title: "DC Guard".into(),
+            bpm: 120.0,
+            sample_rate: 44_100,
+            duration_s: Some(0.5),
+            tuning_a4: 440.0,
+            reverb: 0.0,
+            tracks: vec![TrackSpec {
+                name: "dc".into(),
+                synth: SynthParams { engine: "math".into(), ..Default::default() },
+                pattern: None,
+                math_code: Some("l = 0.7; r = 0.7".into()),
+                start_beat: 0.0,
+                repeat: 1,
+                gain: 1.0,
+                pan: 0.0,
+            }],
+        };
+        let out_dc = render_audio(&dc).unwrap();
+        assert!(out_dc.diagnostics.dc_offset_warning);
+        assert!(out_dc.diagnostics.dc_offset_l > 0.6);
     }
 }

@@ -86,13 +86,118 @@ fn is_drum_token(tok: &str) -> Option<&'static str> {
     }
 }
 
+/// Bracket-aware tokenizer for symbolic score patterns.
+/// Handles spaces inside chords (`[C4, E4, G4]:2`), adjacent bracket tokens (`[D2:2][F2:2]`),
+/// and stray commas between tokens (`[D4:1],[C4:1]`).
+fn tokenize_pattern(pattern: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_bracket = false;
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_bracket {
+            cur.push(ch);
+            if ch == ']' {
+                in_bracket = false;
+                // Consume optional `:dur` and/or `@vel` suffix immediately following `]`
+                while i + 1 < chars.len() {
+                    let nxt = chars[i + 1];
+                    if nxt.is_ascii_whitespace() || nxt == '[' || nxt == ',' {
+                        break;
+                    }
+                    i += 1;
+                    cur.push(chars[i]);
+                }
+                let t = cur.trim().to_string();
+                if !t.is_empty() {
+                    tokens.push(t);
+                }
+                cur.clear();
+            }
+        } else if ch == '[' {
+            let t = cur.trim().to_string();
+            if !t.is_empty() {
+                tokens.push(t);
+            }
+            cur.clear();
+            cur.push(ch);
+            in_bracket = true;
+        } else if ch.is_ascii_whitespace() || ch == ',' {
+            let t = cur.trim().to_string();
+            if !t.is_empty() {
+                tokens.push(t);
+            }
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+        i += 1;
+    }
+    let t = cur.trim().to_string();
+    if !t.is_empty() {
+        tokens.push(t);
+    }
+    tokens
+}
+
+/// Split optional `:dur` and `@vel` suffixes strictly AFTER any closing `]` bracket.
+fn split_token_parts(raw: &str) -> Result<(&str, f64, f64), String> {
+    let suffix_start = raw.rfind(']').map(|idx| idx + 1).unwrap_or(0);
+    let suffix = &raw[suffix_start..];
+    let prefix = &raw[..suffix_start];
+
+    // Parse optional `@vel` in suffix
+    let (suf_no_vel, vel) = if let Some((h, v_str)) = suffix.rsplit_once('@') {
+        let v: f64 = v_str
+            .parse()
+            .map_err(|_| format!("Invalid velocity in '{raw}'."))?;
+        (h, v.clamp(0.02, 1.0))
+    } else {
+        (suffix, 0.8)
+    };
+
+    // Parse optional `:dur` in suffix
+    let (pitch_part, explicit_dur) = if let Some((p, d_str)) = suf_no_vel.rsplit_once(':') {
+        let d: f64 = d_str
+            .parse()
+            .map_err(|_| format!("Invalid duration in '{raw}'."))?;
+        if !d.is_finite() || d <= 0.0 || d > 64.0 {
+            return Err(format!("Duration out of bounds in '{raw}'."));
+        }
+        let pitch = if suffix_start > 0 { prefix } else { p };
+        (pitch, Some(d))
+    } else {
+        let pitch = if suffix_start > 0 { prefix } else { suf_no_vel };
+        (pitch, None)
+    };
+
+    // If chord `[...]` omitted outer `:dur`, infer duration from inner `:dur` (e.g. `[C4:2,E4:2]`) or default 1.0
+    let dur = if let Some(d) = explicit_dur {
+        d
+    } else if pitch_part.starts_with('[') && pitch_part.ends_with(']') {
+        let inner = &pitch_part[1..pitch_part.len() - 1];
+        let mut inferred: Option<f64> = None;
+        for part in inner.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+            let p_no_vel = part.split_once('@').map(|(a, _)| a).unwrap_or(part);
+            if let Some((_, ds)) = p_no_vel.rsplit_once(':') {
+                if let Ok(dv) = ds.parse::<f64>() {
+                    if dv.is_finite() && dv > 0.0 && dv <= 64.0 {
+                        inferred = Some(inferred.map(|prev| prev.max(dv)).unwrap_or(dv));
+                    }
+                }
+            }
+        }
+        inferred.unwrap_or(1.0)
+    } else {
+        1.0
+    };
+
+    Ok((pitch_part, dur, vel))
+}
+
 /// Parse a compact pattern string into beat-aligned `NoteEvent`s.
-/// Supports:
-/// - Rests: `~` or `r` (`~:0.5`)
-/// - Notes / Frequencies: `D4:1`, `F#3:0.5@0.8`, `440Hz:2`
-/// - Chords: `[D3,F3,A3]:4@0.65`
-/// - Drums: `kick:1`, `snare:0.5@0.9`, `timpani:2`
-/// - Repeats: wrap entire pattern via `repeat` count parameter.
 pub fn parse_pattern(
     pattern: &str,
     start_offset_beats: f64,
@@ -100,7 +205,7 @@ pub fn parse_pattern(
     tuning_a4: f64,
 ) -> Result<(Vec<NoteEvent>, f64), String> {
     let reps = repeat.clamp(1, 32);
-    let raw_tokens: Vec<&str> = pattern.split_whitespace().collect();
+    let raw_tokens = tokenize_pattern(pattern);
     if raw_tokens.is_empty() {
         return Ok((Vec::new(), start_offset_beats));
     }
@@ -110,28 +215,7 @@ pub fn parse_pattern(
 
     for _ in 0..reps {
         for raw in &raw_tokens {
-            // Optional velocity `@0.75`
-            let (head, vel) = if let Some((h, v_str)) = raw.rsplit_once('@') {
-                let v: f64 = v_str
-                    .parse()
-                    .map_err(|_| format!("Invalid velocity in '{raw}'."))?;
-                (h, v.clamp(0.02, 1.0))
-            } else {
-                (*raw, 0.8)
-            };
-
-            // Optional duration `:1.5`
-            let (pitch_part, dur) = if let Some((p, d_str)) = head.rsplit_once(':') {
-                let d: f64 = d_str
-                    .parse()
-                    .map_err(|_| format!("Invalid duration in '{raw}'."))?;
-                if !d.is_finite() || d <= 0.0 || d > 64.0 {
-                    return Err(format!("Duration out of bounds in '{raw}'."));
-                }
-                (p, d)
-            } else {
-                (head, 1.0)
-            };
+            let (pitch_part, dur, vel) = split_token_parts(raw)?;
 
             if pitch_part == "~" || pitch_part.eq_ignore_ascii_case("r") {
                 cursor += dur;
@@ -220,8 +304,12 @@ mod tests {
         assert_eq!(evs[3].drum_kind.as_deref(), Some("kick"));
         assert!((evs[3].start_beat - 3.0).abs() < 1e-9);
 
-        // Also tolerate per-voice duration hints inside chords from LLMs
+        // Also tolerate per-voice duration hints, spaces inside chords, and adjacent brackets
         let (evs2, _) = parse_pattern("[E4:1.5,G4:1.5,B4:1.5]:3", 0.0, 1, 440.0).unwrap();
         assert_eq!(evs2.len(), 3);
+
+        let (evs3, end3) = parse_pattern("[C4, E4, G4]:2 [C4:2,E4:2,G4:2] [D2:2][F2:2]", 0.0, 1, 440.0).unwrap();
+        assert_eq!(evs3.len(), 8);
+        assert!((end3 - 8.0).abs() < 1e-9);
     }
 }
