@@ -11,7 +11,7 @@ use cgrm_audio::{
 
 fn usage() {
     eprintln!(
-        "cgrm-audio v0.1.0 — Deterministic float64 Audio & Spectrogram Engine\n\
+        "cgrm-audio v0.2.0 — Deterministic float64 Audio & Spectrogram Engine\n\
          \n\
          USAGE:\n\
            cgrm-audio preset <name> [--wav out.wav] [--png out.png] [--json-out spec.json]\n\
